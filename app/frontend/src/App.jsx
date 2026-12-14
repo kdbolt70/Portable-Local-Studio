@@ -1,3 +1,4 @@
+import { enabledScreen, features } from "./features";
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import Sidebar from "./components/Sidebar";
 import TopStatusBar from "./components/TopStatusBar";
@@ -12,20 +13,20 @@ import "./App.css";
 
 // Screens live in the URL hash (#/chat, #/chat/<id>, #/images, ...) so a refresh
 // reopens the same screen and the browser's back/forward buttons work.
-const ROUTE_TO_TAB = {
+const ROUTE_TO_TAB = Object.fromEntries(Object.entries({
   chat: "chat",
   images: "generator",
   transcribe: "speech",
   voice: "tts",
   models: "models",
   settings: "settings",
-};
+}).filter(([, tab]) => enabledScreen(tab)));
 const TAB_TO_ROUTE = Object.fromEntries(Object.entries(ROUTE_TO_TAB).map(([route, tab]) => [tab, route]));
 
 function readRoute() {
   const [route, id] = window.location.hash.replace(/^#\/?/, "").split("/");
   const tab = ROUTE_TO_TAB[route] || "chat";
-  const conversationId = tab === "chat" && id ? decodeURIComponent(id) : null;
+  const conversationId = route === "chat" && id ? decodeURIComponent(id) : null;
   return { tab, conversationId };
 }
 
@@ -208,7 +209,7 @@ function App() {
   });
 
   useEffect(() => {
-    localStorage.setItem("speechSettings", JSON.stringify(speechSettings));
+    if (features.standaloneTranscription) localStorage.setItem("speechSettings", JSON.stringify(speechSettings));
   }, [speechSettings]);
 
   const [ttsSettings, setTtsSettings] = useState(() => {
@@ -231,7 +232,7 @@ function App() {
   });
 
   useEffect(() => {
-    localStorage.setItem("ttsSettings", JSON.stringify(ttsSettings));
+    if (features.standaloneSpeech) localStorage.setItem("ttsSettings", JSON.stringify(ttsSettings));
   }, [ttsSettings]);
 
   // Lifted Chat History States
@@ -441,7 +442,7 @@ function App() {
   }, [showConfirm, showAlert, setSelectedSpeechTranscript, refreshSpeechTranscriptions]);
 
   useEffect(() => {
-    refreshSpeechTranscriptions();
+    if (features.standaloneTranscription) refreshSpeechTranscriptions();
   }, [refreshSpeechTranscriptions]);
 
   const refreshTtsOutputs = useCallback(async () => {
@@ -484,7 +485,7 @@ function App() {
   }, [showConfirm, showAlert, refreshTtsOutputs]);
 
   useEffect(() => {
-    refreshTtsOutputs();
+    if (features.standaloneSpeech) refreshTtsOutputs();
   }, [refreshTtsOutputs]);
 
   // Load hardware specifications on mount
@@ -492,7 +493,7 @@ function App() {
     async function loadSpecs() {
       try {
         const hardware = await getHardwareSpecs();
-        const backendInfo = await getBackendOptions();
+        const backendInfo = features.imageGeneration ? await getBackendOptions() : {};
         setBackendOptions(backendInfo);
         setSpecs(hardware);
         // Default CPU threads count to match physical cores
@@ -569,11 +570,12 @@ function App() {
       const outputs = await listGeneratedOutputs();
       setGeneratedImages(outputs);
     }
-    loadSavedOutputs();
+    if (features.imageGeneration) loadSavedOutputs();
   }, []);
 
   // Save active model configuration to localStorage for persistence across reloads
   useEffect(() => {
+    if (!features.imageGeneration) return;
     if (activeModel) {
       localStorage.setItem("active-model", activeModel);
     } else {
@@ -583,6 +585,7 @@ function App() {
 
   // Check if server is already running on mount (handles page refresh and startup lag)
   useEffect(() => {
+    if (!features.imageGeneration) return;
     let checkInterval = null;
 
     async function checkServerRunning() {
@@ -783,30 +786,32 @@ function App() {
         )}
 
         {/* Dynamic Workspace Container */}
-        <div style={{ display: activeTab === "generator" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
-          <Generator
-            homeSignal={imagesHomeSignal}
-            prompt={prompt}
-            setPrompt={setPrompt}
-            negativePrompt={negativePrompt}
-            setNegativePrompt={setNegativePrompt}
-            constraints={constraints}
-            setConstraints={setConstraints}
-            activeModel={activeModel}
-            generatedImages={generatedImages}
-            setGeneratedImages={setGeneratedImages}
-            isGenerating={isGenerating}
-            setIsGenerating={setIsGenerating}
-            generationProgress={generationProgress}
-            setGenerationProgress={setGenerationProgress}
-            setActiveTab={setActiveTab}
-            setActiveModel={setActiveModel}
-            showAlert={showAlert}
-            showConfirm={showConfirm}
-            specs={specs}
-            textSettings={textSettings}
-          />
-        </div>
+        {enabledScreen("generator") && (
+          <div style={{ display: activeTab === "generator" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
+            <Generator
+              homeSignal={imagesHomeSignal}
+              prompt={prompt}
+              setPrompt={setPrompt}
+              negativePrompt={negativePrompt}
+              setNegativePrompt={setNegativePrompt}
+              constraints={constraints}
+              setConstraints={setConstraints}
+              activeModel={activeModel}
+              generatedImages={generatedImages}
+              setGeneratedImages={setGeneratedImages}
+              isGenerating={isGenerating}
+              setIsGenerating={setIsGenerating}
+              generationProgress={generationProgress}
+              setGenerationProgress={setGenerationProgress}
+              setActiveTab={setActiveTab}
+              setActiveModel={setActiveModel}
+              showAlert={showAlert}
+              showConfirm={showConfirm}
+              specs={specs}
+              textSettings={textSettings}
+            />
+          </div>
+        )}
 
         <div style={{ display: activeTab === "models" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
           <ModelManager
@@ -828,6 +833,7 @@ function App() {
 
         <div style={{ display: activeTab === "chat" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
           <TextChat
+            visible={activeTab === "chat"}
             specs={specs}
             showAlert={showAlert}
             showConfirm={showConfirm}
@@ -848,29 +854,33 @@ function App() {
           />
         </div>
 
-        <div style={{ display: activeTab === "speech" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
-          <SpeechTranscriber
-            showAlert={showAlert}
-            showConfirm={showConfirm}
-            selectedTranscript={selectedSpeechTranscript}
-            onTranscriptionsChanged={refreshSpeechTranscriptions}
-            speechSettings={speechSettings}
-            setSpeechSettings={setSpeechSettings}
-          />
-        </div>
+        {enabledScreen("speech") && (
+          <div style={{ display: activeTab === "speech" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
+            <SpeechTranscriber
+              showAlert={showAlert}
+              showConfirm={showConfirm}
+              selectedTranscript={selectedSpeechTranscript}
+              onTranscriptionsChanged={refreshSpeechTranscriptions}
+              speechSettings={speechSettings}
+              setSpeechSettings={setSpeechSettings}
+            />
+          </div>
+        )}
 
-        <div style={{ display: activeTab === "tts" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
-          <TextToSpeech
-            showAlert={showAlert}
-            showConfirm={showConfirm}
-            selectedOutput={selectedTtsOutput}
-            onOutputsChanged={refreshTtsOutputs}
-            outputs={ttsOutputs}
-            onDeleteOutput={handleDeleteTtsOutput}
-            ttsSettings={ttsSettings}
-            setTtsSettings={setTtsSettings}
-          />
-        </div>
+        {enabledScreen("tts") && (
+          <div style={{ display: activeTab === "tts" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
+            <TextToSpeech
+              showAlert={showAlert}
+              showConfirm={showConfirm}
+              selectedOutput={selectedTtsOutput}
+              onOutputsChanged={refreshTtsOutputs}
+              outputs={ttsOutputs}
+              onDeleteOutput={handleDeleteTtsOutput}
+              ttsSettings={ttsSettings}
+              setTtsSettings={setTtsSettings}
+            />
+          </div>
+        )}
 
         <div style={{ display: activeTab === "settings" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
           <Settings

@@ -2721,7 +2721,8 @@ function transcribeWavBuffer(buffer, options = {}) {
     const tempBase = path.join(TRANSCRIPTIONS, `.speech-${stamp}-${sourceFilename.replace(/\.[^.]+$/, "")}`);
     const wavPath = `${tempBase}.wav`;
     const outBase = `${tempBase}-out`;
-    fs.writeFileSync(wavPath, buffer);
+    const dictating = options.save === false;
+    if (!dictating) fs.writeFileSync(wavPath, buffer);
 
     speechTranscriptionState = {
       active: true,
@@ -2733,10 +2734,10 @@ function transcribeWavBuffer(buffer, options = {}) {
 
     const args = [
       "-m", model.path,
-      "-f", wavPath,
-      "-otxt",
-      "-oj",
-      "-of", outBase,
+      // A non-dash output prefix enables stdout for stdin with the bundled CLI.
+      // With no output format flags Whisper creates no files for dictation.
+      ...(dictating ? ["-f", "-", "-of", "dictation", "-nt", "-np"]
+        : ["-f", wavPath, "-otxt", "-oj", "-of", outBase]),
       "-t", String(Math.max(1, Math.min(32, Number(options.threads) || speechSettings.threads || 4))),
     ];
     if (language && language !== "auto") {
@@ -2762,21 +2763,32 @@ function transcribeWavBuffer(buffer, options = {}) {
     });
     let stdout = "";
     let stderr = "";
+    proc.stdout.setEncoding("utf8");
     proc.stdout.on("data", (data) => {
-      stdout += data.toString();
-      process.stdout.write("  [speech] " + data.toString());
+      stdout += data;
+      if (!dictating) process.stdout.write("  [speech] " + data.toString());
     });
     proc.stderr.on("data", (data) => {
       stderr += data.toString();
-      process.stderr.write("  [speech-err] " + data.toString());
+      if (!dictating) process.stderr.write("  [speech-err] " + data.toString());
     });
-    proc.on("exit", (code) => {
-      try { fs.unlinkSync(wavPath); } catch (_) {}
+    proc.on("error", reject);
+    if (dictating) {
+      proc.stdin.on("error", reject);
+      proc.stdin.end(buffer);
+    }
+    proc.on("close", (code) => {
+      if (!dictating) { try { fs.unlinkSync(wavPath); } catch (_) {} }
       speechTranscriptionState = { active: false, phase: code === 0 ? "Complete" : "Failed", progress: code === 0 ? 100 : 0, model: model.filename, filename: sourceFilename };
       if (code !== 0) {
         const message = (stderr || stdout || `whisper.cpp exited with code ${code}`).trim().slice(-1200);
         speechError = message;
         reject(new Error(message));
+        return;
+      }
+      if (dictating) {
+        speechError = null;
+        resolve({ text: stdout.trim(), model: model.filename, language, durationMs: Date.now() - startedAt });
         return;
       }
       const txtPath = `${outBase}.txt`;
@@ -2788,12 +2800,6 @@ function transcribeWavBuffer(buffer, options = {}) {
       } catch (_) {}
       try { fs.unlinkSync(txtPath); } catch (_) {}
       try { fs.unlinkSync(jsonPath); } catch (_) {}
-      // Dictation (the Voice screen's mic) only wants the text, not a saved transcript
-      if (options.save === false) {
-        speechError = null;
-        resolve({ text, model: model.filename, language, durationMs: Date.now() - startedAt });
-        return;
-      }
       const saved = saveTranscript({
         text,
         model: model.filename,

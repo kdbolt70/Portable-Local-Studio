@@ -1,3 +1,4 @@
+import { enabledScreen, features } from "../features";
 import React, { memo, useMemo, useRef, useState, useEffect } from "react";
 import { Image, Box, Mic, Settings, Trash2, AudioLines, SquarePen, PanelLeftClose, Search, X, ChevronRight } from "lucide-react";
 import BrandMark from "./BrandMark";
@@ -247,7 +248,7 @@ function Sidebar({
     return [
       { id: "chats", label: "Chats", items: chats.filter(matches).sort(newestFirst) },
       { id: "transcriptions", label: "Transcriptions", items: transcripts.filter(matches).sort(newestFirst) },
-    ];
+    ].filter(section => section.id !== "transcriptions" || features.standaloneTranscription);
   }, [
     query, conversations, speechTranscriptions, activeTab, activeConversationId,
     selectedSpeechTranscript, setActiveTab, setActiveConversationId,
@@ -259,7 +260,7 @@ function Sidebar({
     { tab: "speech", label: "Transcribe", Icon: Mic },
     { tab: "tts", label: "Voice", Icon: AudioLines },
     { tab: "models", label: "Models", Icon: Box },
-  ];
+  ].filter(item => enabledScreen(item.tab));
 
   const isNewChatActive = activeTab === "chat" && !activeConversationId;
   const deviceName = specs.gpu_name && !specs.gpu_name.startsWith("Loading") ? specs.gpu_name : specs.cpu_name;
@@ -316,8 +317,8 @@ function Sidebar({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => e.key === "Escape" && closeSearch()}
-            placeholder="Search chats and recordings"
-            aria-label="Search chats and recordings"
+            placeholder={features.standaloneTranscription ? "Search chats and recordings" : "Search chats"}
+            aria-label={features.standaloneTranscription ? "Search chats and recordings" : "Search chats"}
           />
           {query && (
             <button type="button" className="sidebar-search-clear" onClick={() => setQuery("")} aria-label="Clear search">

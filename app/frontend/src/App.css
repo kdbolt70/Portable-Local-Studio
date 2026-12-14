@@ -931,6 +931,17 @@ body {
   min-width: 0;
 }
 
+.chat-dictation, .chat-dictation [role="status"] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: .88rem;
+  font-variant-numeric: tabular-nums;
+}
+.chat-dictation .chat-composer-chip svg { color: var(--md-sys-color-error); }
+.chat-composer-toolbar-right > .chat-composer-icon-btn { flex-shrink: 0; }
+.chat-composer-toolbar-right .chat-model-trigger { max-width: min(260px, 100%); }
+
 .library-panel {
   display: grid;
   gap: 10px;

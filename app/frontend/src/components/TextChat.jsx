@@ -1,3 +1,5 @@
+import { features } from "../features";
+import ChatDictation from "./ChatDictation";
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Library, LoaderCircle, Trash2, Square, X, ChevronDown, Globe2, Plus, PenLine, Lightbulb, Zap, FileText, ArrowUp, Brain, Mic, AudioLines, Image as ImageIcon, PanelLeft } from "lucide-react";
 import {
@@ -130,6 +132,7 @@ function TextChat({
   setIsLlmLoaded,
   setActiveTab,
   onThreadChange,
+  visible = true,
   sidebarVisible = true,
   onToggleSidebar
 }) {
@@ -144,6 +147,7 @@ function TextChat({
   const selectedModel = status.ready ? status.settings?.model : "";
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
+  const [dictating, setDictating] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
   const [useWebSearch, setUseWebSearch] = useState(false);
   const [showLibrary, setShowLibrary] = useState(false);
@@ -563,7 +567,7 @@ function TextChat({
   const sendMessage = async () => {
     const text = input.trim();
     const hasAttachments = attachments.length > 0;
-    if ((!text && !hasAttachments) || isBusy || switching.current || !status.ready) return;
+    if (dictating || (!text && !hasAttachments) || isBusy || switching.current || !status.ready) return;
     if (!supportsVision && attachments.some(a => a.type === "image")) {
       showAlert({ title: "Image attached", message: "Choose a model with Images or remove the image before sending." });
       return;
@@ -872,17 +876,17 @@ function TextChat({
   const contextMax = status.settings?.contextSize || 4096;
   const contextUsed = tokenUsage.total_tokens || 0;
   const contextPercent = Math.min(100, Math.round((contextUsed / contextMax) * 100));
-  const composerPlaceholder = status.ready ? "Ask anything" : "Select a model to start chatting";
+  const composerPlaceholder = dictating ? "Your words will appear here for review" : status.ready ? "Ask anything" : "Select a model to start chatting";
 
   const homeSuggestions = [
     ...(status.ready ? [
       { Icon: PenLine, label: "Write a professional email to reschedule a meeting", onClick: () => setInput("Write a professional email to reschedule a meeting") },
       { Icon: Lightbulb, label: "Explain how transformers work in simple terms", onClick: () => setInput("Explain how transformers work in simple terms") },
     ] : []),
-    { Icon: ImageIcon, label: "Create an image", onClick: () => setActiveTab?.("generator") },
-    { Icon: Mic, label: "Transcribe a recording", onClick: () => setActiveTab?.("speech") },
-    { Icon: AudioLines, label: "Turn text into speech", onClick: () => setActiveTab?.("tts") },
-  ];
+    features.imageGeneration && { Icon: ImageIcon, label: "Create an image", onClick: () => setActiveTab?.("generator") },
+    features.standaloneTranscription && { Icon: Mic, label: "Transcribe a recording", onClick: () => setActiveTab?.("speech") },
+    features.standaloneSpeech && { Icon: AudioLines, label: "Turn text into speech", onClick: () => setActiveTab?.("tts") },
+  ].filter(Boolean);
 
   const composer = (
     <div className="chat-composer">
@@ -937,7 +941,7 @@ function TextChat({
           }}
           placeholder={composerPlaceholder}
           aria-label="Message"
-          disabled={!status.ready || isBusy}
+          disabled={isBusy}
           rows={1}
         />
 
@@ -980,7 +984,7 @@ function TextChat({
               <button
                 type="button"
                 className={`chat-composer-chip ${deepThinkEnabled ? "active" : ""}`}
-                disabled={isBusy}
+                disabled={isBusy || dictating}
                 onClick={handleThinkingToggle}
                 aria-pressed={deepThinkEnabled}
                 title={deepThinkEnabled ? "Disable DeepThink reasoning" : "Enable DeepThink reasoning"}
@@ -992,9 +996,13 @@ function TextChat({
           </div>
 
           <div className="chat-composer-toolbar-right">
-            <ChatModelPicker models={models} active={selectedModel} busy={isBusy}
+            {!dictating && <ChatModelPicker models={models} active={selectedModel} busy={isBusy}
               onSelect={handleModelChange} onOpen={() => refreshModels().catch(() => {})}
-              onManage={() => setActiveTab?.("models")} />
+              onManage={() => setActiveTab?.("models")} />}
+            {features.chatDictation && visible && (
+              <ChatDictation key={activeConversationId || "new"} disabled={isBusy}
+                setActive={setDictating} setInput={setInput} textareaRef={textareaRef} showAlert={showAlert} />
+            )}
 
             {isBusy && status.ready ? (
               <button type="button" className="chat-composer-stop-btn" onClick={handleStopGeneration} aria-label="Stop generating" title="Stop generating">
@@ -1005,7 +1013,7 @@ function TextChat({
                 type="button"
                 className="chat-composer-send-btn"
                 onClick={sendMessage}
-                disabled={(!input.trim() && attachments.length === 0) || !status.ready}
+                disabled={dictating || (!input.trim() && attachments.length === 0) || !status.ready}
                 aria-label="Send message"
                 title="Send message"
               >
@@ -1040,7 +1048,7 @@ function TextChat({
           <div className="chat-home">
             <h1 className="chat-home-title">What can I help with?</h1>
             {composer}
-            <ul className="chat-home-suggestions">
+            {homeSuggestions.length > 0 && !dictating && <ul className="chat-home-suggestions">
               {homeSuggestions.map(({ Icon, label, onClick }) => (
                 <li key={label}>
                   <button type="button" className="chat-home-suggestion" onClick={onClick}>
@@ -1049,7 +1057,7 @@ function TextChat({
                   </button>
                 </li>
               ))}
-            </ul>
+            </ul>}
           </div>
         ) : (
           <>

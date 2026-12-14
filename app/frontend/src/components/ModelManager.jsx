@@ -1,3 +1,4 @@
+import { enabledScreen, features } from "../features";
 import React, { memo, useState, useEffect, useCallback } from "react";
 import { FolderOpen, DownloadCloud, Loader2, Trash2, Square, AlertTriangle, Search, X, Link, Link2, HardDrive, Copy, Plus, MoreHorizontal, ExternalLink, Check } from "lucide-react";
 import "../styles/models.css";
@@ -392,7 +393,7 @@ function ModelManager({
   specs,
   textSettings,
 }) {
-  const [activeModelType, setActiveModelType] = useState("image"); // "image", "text", "speech", or "tts"
+  const [activeModelType, setActiveModelType] = useState(features.imageGeneration ? "image" : "text"); // "image", "text", "speech", or "tts"
   const [localModels, setLocalModels] = useState([]);
   const [isLoadingModels, setIsLoadingModels] = useState(true);
   const [downloadingModelId, setDownloadingModelId] = useState(null);
@@ -639,14 +640,15 @@ function ModelManager({
   }, [activeTab, activeModelType, fetchModels]);
 
   useEffect(() => {
+    if (activeTab !== "models") return;
     let cancelled = false;
     const updateBackendInfo = async () => {
       try {
         const [sdStatus, llmStatus, speechStatus, ttsStatus] = await Promise.all([
-          getBackendStatus(),
+          features.imageGeneration ? getBackendStatus() : {},
           getLlmStatus(),
-          getSpeechStatus(),
-          getTtsStatus()
+          features.standaloneTranscription ? getSpeechStatus() : {},
+          features.standaloneSpeech ? getTtsStatus() : {}
         ]);
         if (cancelled) return;
         
@@ -689,7 +691,7 @@ function ModelManager({
       cancelled = true;
       clearInterval(interval);
     };
-  }, [serverRunning, loadingModelId]);
+  }, [activeTab, serverRunning, loadingModelId]);
 
   const checkActiveDownload = async () => {
     try {
@@ -1471,7 +1473,7 @@ function ModelManager({
       setModelSearch("");
       // The server files it by what the file really is; follow it to that tab
       const placedElsewhere = result.kind && result.kind !== activeModelType;
-      if (placedElsewhere) setActiveModelType(result.kind);
+      if (placedElsewhere && enabledScreen(result.kind)) setActiveModelType(result.kind);
       await fetchModels();
       showAlert?.({
         title: placedElsewhere ? `Added as ${kindLabel(result.kind).toLowerCase()} model` : "Model added",
@@ -1562,7 +1564,7 @@ function ModelManager({
     { id: "text", label: "Text" },
     { id: "speech", label: "Speech" },
     { id: "tts", label: "Voice" },
-  ];
+  ].filter(type => enabledScreen(type.id));
 
   const handleTabKeyDown = (event, index) => {
     if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
@@ -1719,7 +1721,7 @@ function ModelManager({
             </div>
           </header>
 
-          <div className="segmented models-tabs" role="tablist" aria-label="Model type">
+          {MODEL_TYPES.length > 1 && <div className="segmented models-tabs" role="tablist" aria-label="Model type">
             {MODEL_TYPES.map((type, index) => {
               const selected = activeModelType === type.id;
               return (
@@ -1737,7 +1739,7 @@ function ModelManager({
                 </button>
               );
             })}
-          </div>
+          </div>}
 
           {/* Add from URL or file, opened from the header */}
           {addPanelVisible && (
@@ -1959,7 +1961,7 @@ function ModelManager({
                           <div className="models-misplaced" role="note">
                             <AlertTriangle size={13} aria-hidden="true" />
                             <span>This is {/^[aeiou]/i.test(belongsIn) ? "an" : "a"} {belongsIn} model, so it won't work here.</span>
-                            <button
+                            {enabledScreen(belongsIn) && <button
                               type="button"
                               className="models-link-btn models-misplaced-btn"
                               onClick={() => handleMoveModel(filename, belongsIn)}
@@ -1967,7 +1969,7 @@ function ModelManager({
                             >
                               {movingModel === filename && <Loader2 size={13} className="models-spin" aria-hidden="true" />}
                               <span>Move to {kindLabel(belongsIn)} models</span>
-                            </button>
+                            </button>}
                           </div>
                         )}
                       </div>

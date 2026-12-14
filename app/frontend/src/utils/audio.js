@@ -1,4 +1,4 @@
-// Microphone recording shared by Transcribe and the Voice screen's dictation.
+// Microphone recording shared by chat and the standalone audio tools.
 // Whisper wants 16 kHz mono PCM16 WAV, so recordings are converted to that on stop.
 
 export function flattenFloat32(chunks) {
@@ -62,31 +62,48 @@ export function encodeWavPcm16(samples, sampleRate = 16000) {
 
 // Starts recording from the default microphone. stop() releases the mic and resolves
 // to a 16 kHz WAV blob; cancel() releases it and throws the audio away.
-export async function createMicRecorder() {
+export async function createMicRecorder(signal) {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-  const audioContext = new AudioContext();
-  const source = audioContext.createMediaStreamSource(stream);
-  const processor = audioContext.createScriptProcessor(4096, 1, 1);
-  const chunks = [];
-  processor.onaudioprocess = (event) => {
-    chunks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
-  };
-  source.connect(processor);
-  processor.connect(audioContext.destination);
+  let audioContext;
+  try {
+    signal?.throwIfAborted();
+    audioContext = new AudioContext();
+    if (audioContext.state === "suspended") {
+      const abort = () => {
+        stream.getTracks().forEach(track => track.stop());
+        audioContext.close().catch(() => {});
+      };
+      signal?.addEventListener("abort", abort, { once: true });
+      try { await audioContext.resume(); } finally { signal?.removeEventListener("abort", abort); }
+      signal?.throwIfAborted();
+    }
+    const source = audioContext.createMediaStreamSource(stream);
+    const processor = audioContext.createScriptProcessor(4096, 1, 1);
+    const chunks = [];
+    processor.onaudioprocess = (event) => {
+      chunks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
+    };
+    source.connect(processor);
+    processor.connect(audioContext.destination);
 
-  const release = async () => {
-    processor.disconnect();
-    source.disconnect();
-    stream.getTracks().forEach((track) => track.stop());
-    await audioContext.close();
-  };
+    const release = async () => {
+      processor.disconnect();
+      source.disconnect();
+      stream.getTracks().forEach((track) => track.stop());
+      await audioContext.close();
+    };
 
-  return {
-    async stop() {
-      await release();
-      const merged = flattenFloat32(chunks);
-      return encodeWavPcm16(resampleLinear(merged, audioContext.sampleRate, 16000), 16000);
-    },
-    cancel: release,
-  };
+    return {
+      async stop() {
+        await release();
+        const merged = flattenFloat32(chunks);
+        return encodeWavPcm16(resampleLinear(merged, audioContext.sampleRate, 16000), 16000);
+      },
+      cancel: release,
+    };
+  } catch (error) {
+    stream.getTracks().forEach(track => track.stop());
+    await audioContext?.close().catch(() => {});
+    throw error;
+  }
 }

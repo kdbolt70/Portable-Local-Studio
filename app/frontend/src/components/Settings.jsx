@@ -1,3 +1,4 @@
+import { enabledScreen } from "../features";
 import React, { memo, useEffect, useState, useCallback, useRef } from "react";
 import { Check, ChevronDown, DownloadCloud, RefreshCw } from "lucide-react";
 import {
@@ -29,7 +30,7 @@ const SECTIONS = [
   { id: "text", label: "Text generation" },
   { id: "speech", label: "Speech" },
   { id: "tts", label: "Voice" },
-];
+].filter(section => enabledScreen(section.id));
 
 const SECTION_STORAGE_KEY = "settings_active_section";
 

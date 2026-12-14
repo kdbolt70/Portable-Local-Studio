@@ -1,3 +1,4 @@
+import { features } from "../features";
 import React, { memo, useState, useRef, useEffect, useCallback } from "react";
 import { Sun, Moon, Palette, Check, PanelLeft, Power, Loader2 } from "lucide-react";
 import { THEMES } from "../themes";
@@ -22,7 +23,7 @@ function TopStatusBar({
 
   const refreshLoaded = useCallback(async () => {
     const [image, text] = await Promise.all([
-      getBackendStatus().catch(() => null),
+      features.imageGeneration ? getBackendStatus().catch(() => null) : null,
       getLlmStatus().catch(() => null),
     ]);
     setLoaded({
