@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { LoaderCircle, Trash2, Square, X, ChevronDown, Globe2, Plus, PenLine, Lightbulb, Zap, FileText, ArrowUp, Brain, Mic, AudioLines, Image as ImageIcon, PanelLeft } from "lucide-react";
+import { Library, LoaderCircle, Trash2, Square, X, ChevronDown, Globe2, Plus, PenLine, Lightbulb, Zap, FileText, ArrowUp, Brain, Mic, AudioLines, Image as ImageIcon, PanelLeft } from "lucide-react";
 import {
   getBackendStatus,
   stopServer,
@@ -11,6 +11,7 @@ import {
   stopLlm,
 } from "../services/api";
 import katex from "katex";
+import LibraryPicker from "./LibraryPicker";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import "katex/dist/katex.min.css";
 
@@ -143,6 +144,8 @@ function TextChat({
   const [input, setInput] = useState("");
   const [isBusy, setIsBusy] = useState(false);
   const [useWebSearch, setUseWebSearch] = useState(false);
+  const [showLibrary, setShowLibrary] = useState(false);
+  const [libraryIds, setLibraryIds] = useState([]);
   const [webTimeFilter, setWebTimeFilter] = useState("any");
   const [loadingModel, setLoadingModel] = useState(null);
   const [tokenUsage, setTokenUsage] = useState({
@@ -601,6 +604,7 @@ function TextChat({
     const text = input.trim();
     const hasAttachments = attachments.length > 0;
     if ((!text && !hasAttachments) || isBusy || !status.ready) return;
+    setShowLibrary(false);
 
     let convId = activeConversationId;
     let isNew = false;
@@ -682,7 +686,7 @@ function TextChat({
     setMessages([...nextMessages, {
       role: "assistant",
       content: "",
-      generationStats: { status: "starting", tokens: 0, tokensPerSecond: 0, seconds: 0, vision: requestHasImage, web: useWebSearch },
+      generationStats: { status: "starting", tokens: 0, tokensPerSecond: 0, seconds: 0, vision: requestHasImage, web: useWebSearch, library: libraryIds.length > 0 },
     }]);
 
     const controller = new AbortController();
@@ -735,6 +739,7 @@ function TextChat({
         seed: textSettings?.seed,
         enableThinking: thinkingEnabled,
         useWeb: useWebSearch,
+        libraryIds,
         timeFilter: webTimeFilter,
         signal: controller.signal,
       }, (_token, fullText, _reasoningToken, fullReasoning) => {
@@ -944,6 +949,13 @@ function TextChat({
       )}
 
       <div className="chat-composer-inner">
+        {showLibrary && (
+          <LibraryPicker selected={libraryIds} onClose={() => setShowLibrary(false)}
+            onChange={ids => {
+              setLibraryIds(ids);
+              if (ids.length) setUseWebSearch(false);
+            }} />
+        )}
         <textarea
           ref={textareaRef}
           className="chat-composer-textarea"
@@ -962,7 +974,7 @@ function TextChat({
         />
 
         <div className="chat-composer-toolbar">
-          <div className="chat-composer-toolbar-left">
+          <div className="chat-composer-toolbar-left chat-search-tools">
             <input type="file" ref={fileInputRef} style={{ display: "none" }} multiple onChange={handleFileChange} />
             <button
               type="button"
@@ -974,13 +986,24 @@ function TextChat({
             >
               <Plus size={20} />
             </button>
+            <button type="button" className={`chat-composer-chip ${libraryIds.length ? "active" : ""}`}
+              aria-expanded={showLibrary} disabled={isBusy} onClick={() => setShowLibrary(value => !value)}
+              title="Choose offline collections. Library search turns off Web.">
+              <Library size={15} />
+              <span>Library{libraryIds.length ? ` · ${libraryIds.length}` : ""}</span>
+              <ChevronDown size={13} />
+            </button>
             <button
               type="button"
               className={`chat-composer-chip ${useWebSearch ? "active" : ""}`}
-              onClick={() => setUseWebSearch((value) => !value)}
+              onClick={() => {
+                setShowLibrary(false);
+                setLibraryIds([]);
+                setUseWebSearch(value => !value);
+              }}
               disabled={!status.ready || isBusy}
               aria-pressed={useWebSearch}
-              title={useWebSearch ? "Disable web search" : "Enable web search"}
+              title={useWebSearch ? "Disable web search" : "Enable online search and clear library selection"}
             >
               <Globe2 size={15} />
               <span>Web</span>
@@ -1206,7 +1229,7 @@ function TextChat({
                         {message.role === "assistant" && Array.isArray(message.webSources) && message.webSources.length > 0 && (
                           <div className="chat-sources">
                             <div className="chat-sources-title">
-                              <Globe2 size={13} aria-hidden="true" />
+                              {message.webSources[0]?.provider === "kiwix" ? <Library size={13} /> : <Globe2 size={13} />}
                               <span>Sources</span>
                             </div>
                             {message.webSources.map((source, sourceIndex) => (
@@ -1226,7 +1249,7 @@ function TextChat({
                             )}
                             <div className={`chat-generation-stats ${message.generationStats.status}`}>
                               {message.generationStats.status === "starting" ? (
-                                <><LoaderCircle size={12} className="progress-spinner" /> {message.generationStats.web ? "Searching the web…" : message.generationStats.vision ? "Reading the image…" : "Thinking…"}</>
+                                <><LoaderCircle size={12} className="progress-spinner" /> {message.generationStats.library ? "Searching the library…" : message.generationStats.web ? "Searching the web…" : message.generationStats.vision ? "Reading the image…" : "Thinking…"}</>
                               ) : message.generationStats.status === "streaming" ? (
                                 <><Zap size={12} aria-hidden="true" /> {message.generationStats.tokensPerSecond.toFixed(1)} tok/s</>
                               ) : (

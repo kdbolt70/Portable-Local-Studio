@@ -261,6 +261,7 @@ function App() {
   }, []);
   const [sidebarVisible, setSidebarVisible] = useState(() => {
     const saved = localStorage.getItem("sidebarVisible");
+    if (saved === null && window.matchMedia("(max-width: 660px)").matches) return false;
     return saved !== "false";
   });
 

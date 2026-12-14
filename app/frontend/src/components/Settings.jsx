@@ -1240,6 +1240,9 @@ function Settings({
         <div className="page-column settings-column">
           <header className="page-header">
             <h1 className="page-title">Settings</h1>
+            {import.meta.env.VITE_STUDIO_BUILD && (
+              <small>{import.meta.env.VITE_STUDIO_BUILD} · {window.location.host}</small>
+            )}
           </header>
 
           <div

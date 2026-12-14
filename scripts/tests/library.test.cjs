@@ -1,0 +1,88 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { listLibraries, searchLibrary } = require("../search/library");
+
+const feed = ["wiki", "coffee", "browse"].map(id =>
+  '<entry><title>' + (id === "coffee" ? "Coffee Q&amp;A" : id) + '</title>' +
+  '<tags>' + (id === "coffee" ? "_category:stack_exchange;" : "") +
+  '_ftindex:' + (id === "browse" ? "no" : "yes") + '</tags>' +
+  '<link href="/content/' + id + '"/></entry>').join("");
+const item = (path, title) => "<item><title>" + title + "</title><link>" + path + "</link></item>";
+
+function fixture(t, items) {
+  const calls = [];
+  t.mock.method(global, "fetch", async (url, options) => {
+    calls.push(url);
+    assert.equal(url.origin, "http://127.0.0.1:15421");
+    assert.equal(options.redirect, "error");
+    if (url.pathname.startsWith("/catalog/")) return new Response(feed);
+    if (url.pathname === "/search") return new Response(items);
+    return new Response('<p>Question text must be excluded from the evidence for an answer.</p>' +
+      '<div data-answerid="2"><script>noise</script><p>A fine grind can slow the flow of water through an espresso puck.</p></div>');
+  });
+  return calls;
+}
+
+test("catalog discovers titles and distinguishes browse-only books", async t => {
+  fixture(t);
+  const books = await listLibraries();
+  assert.equal(books[1].title, "Coffee Q&A");
+  assert.equal(books[2].searchable, false);
+});
+
+test("local search filters books and rejects tag pages, unrelated links and traversal", async t => {
+  const calls = fixture(t,
+    item("/content/wiki/Plant", "Plant") + item("https://example.org/", "External") +
+    item("/content/coffee/questions/tagged/espresso", "Tag") +
+    item("/content/coffee/questions/1/../../../wiki/page", "Wrong book") +
+    item("/content/coffee/questions/23/grind", "Grind size"));
+  const result = await searchLibrary("In one sentence, how does grind size affect espresso?\n[Attached File: Secret] private", ["coffee"]);
+  assert.deepEqual(calls[1].searchParams.getAll("books.name"), ["coffee"]);
+  assert.equal(calls[1].searchParams.get("pattern"), "grind size affect espresso");
+  assert.equal(calls.length, 3);
+  assert.equal(result.sources[0].url, "http://127.0.0.1:15421/content/coffee/questions/23/grind");
+  assert.match(result.context, /\[1\] Grind size.*Coffee Q&A/);
+  assert.match(result.context, /fine grind/);
+  assert.doesNotMatch(result.context, /Question text|noise/);
+});
+
+test("multiple selections use repeated filters and fail clearly without article results", async t => {
+  const calls = fixture(t, item("/content/wiki/Category:Water", "Category:Water"));
+  await assert.rejects(searchLibrary("water", ["wiki", "coffee"]), /No usable passages/);
+  assert.deepEqual(calls[1].searchParams.getAll("books.name"), ["wiki", "coffee"]);
+  assert.equal(calls.length, 2);
+});
+
+test("empty, stale and unindexed selections cannot broaden the search", async t => {
+  const calls = fixture(t);
+  await assert.rejects(searchLibrary("water", []), /Select/);
+  assert.equal(calls.length, 0);
+  for (const selection of [["wiki", "missing"], ["browse"]]) {
+    await assert.rejects(searchLibrary("water", selection), /unavailable/);
+  }
+  assert.ok(calls.every(url => url.pathname.startsWith("/catalog/")));
+});
+
+test("unreachable Kiwix reports a local error", async t => {
+  t.mock.method(global, "fetch", async () => { throw new Error("connection refused"); });
+  await assert.rejects(searchLibrary("water", ["wiki"]), /Start Kiwix/);
+});
+
+test("both chat clients send selection and preserve local source links", async t => {
+  const { chatWithLlm, streamChatWithLlm } = await import("../../app/frontend/src/services/api.js");
+  const sources = [{ index: 1, title: "Plant", provider: "kiwix", url: "http://127.0.0.1:15421/content/wiki/Plant" }];
+  t.mock.method(global, "fetch", async (url, options) => {
+    assert.equal(url, "/api/llm/chat");
+    const body = JSON.parse(options.body);
+    assert.deepEqual(body.libraryIds, ["wiki"]);
+    assert.equal(body.useWeb, false);
+    if (!body.stream) return Response.json({ choices: [{ message: { content: "Plant [1]" } }], web_sources: sources });
+    return new Response("event: web_sources\ndata: " + JSON.stringify({ sources }) + "\n\n" +
+      'data: {"choices":[{"delta":{"content":"Plant [1]"}}]}\n\ndata: [DONE]\n\n');
+  });
+  for (const chat of [chatWithLlm, streamChatWithLlm]) {
+    const reply = await chat([{ role: "user", content: "Plant" }], { libraryIds: ["wiki"] });
+    assert.deepEqual(reply.webSources, sources);
+    assert.equal(reply.content, "Plant [1]");
+  }
+});

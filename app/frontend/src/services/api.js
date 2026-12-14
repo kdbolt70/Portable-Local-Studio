@@ -459,6 +459,7 @@ export async function chatWithLlm(messages, options = {}) {
       presence_penalty: options.presencePenalty,
       seed: options.seed,
       stop: options.stop,
+      libraryIds: options.libraryIds,
       useWeb: options.useWeb === true,
       timeFilter: options.timeFilter || "any",
     }),
@@ -468,7 +469,8 @@ export async function chatWithLlm(messages, options = {}) {
   if (!content) throw new Error("The text model returned an empty response.");
   return {
     content,
-    usage: data?.usage || null
+    usage: data?.usage || null,
+    webSources: data?.web_sources || [],
   };
 }
 
@@ -490,6 +492,7 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
       presence_penalty: options.presencePenalty,
       seed: options.seed,
       stop: options.stop,
+      libraryIds: options.libraryIds,
       useWeb: options.useWeb === true,
       timeFilter: options.timeFilter || "any",
     }),
