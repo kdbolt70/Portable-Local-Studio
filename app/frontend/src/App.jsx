@@ -776,6 +776,7 @@ function App() {
         {/* Top telemetry specs chips bar */}
         {showTopBar && (
         <TopStatusBar
+          showAlert={showAlert}
           onImageUnloaded={handleImageUnloaded}
           onTextUnloaded={handleTextUnloaded}
           theme={theme}

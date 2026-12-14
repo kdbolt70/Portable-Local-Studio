@@ -13,6 +13,7 @@ const { spawn, spawnSync, execSync, exec, execFile } = require("child_process");
 const { comprehensiveWebSearch } = require("../search/core");
 const { libraryCatalog, searchLibrary } = require("../search/library");
 const { openPdf } = require("../search/collections");
+const { choiceFor, readChoice, resolveChoice, saveChoice } = require("./model-preference.cjs");
 const { protection, annotateInventory, checkTextFile, publishFile } = require("./model-protection.cjs");
 const { modelFiles, verifyFiles } = require("./model-integrity.cjs");
 const { loadCatalog, describeModel, resolveFeatures } = require("./model-catalog.cjs");
@@ -114,12 +115,12 @@ const LLM_BACKEND_PATHS = {
   macArm64: path.join(ROOT, "app", "llm-backend", "mac", "arm64", "llama-server"),
   macX64: path.join(ROOT, "app", "llm-backend", "mac", "x64", "llama-server"),
 };
-const LLM_CONFIG_DIR = path.join(ROOT, "app", "config");
+const modelPreference = path.resolve(LLM_MODELS, "../../Data/Studio/model-preference.json");
+// A portable installation can visit several PCs. Scope runtime tuning to the host.
+const hostKey = require("node:crypto").createHash("sha256").update(os.hostname()).digest("hex").slice(0, 16);
+const LLM_CONFIG_DIR = path.join(ROOT, "app", "config", "machines", hostKey);
 const LLM_MODEL_SETTINGS_PATH = path.join(LLM_CONFIG_DIR, "llm-model-settings.json");
 const LLM_BENCHMARK_PATH = path.join(LLM_CONFIG_DIR, "llm-benchmarks.json");
-if (!fs.existsSync(LLM_CONFIG_DIR)) {
-  fs.mkdirSync(LLM_CONFIG_DIR, { recursive: true });
-}
 const TRANSCRIPTIONS = path.join(ROOT, "app", "transcriptions");
 if (!fs.existsSync(TRANSCRIPTIONS)) {
   fs.mkdirSync(TRANSCRIPTIONS, { recursive: true });
@@ -2010,13 +2011,12 @@ function readdirVisible(dir) {
   return fs.readdirSync(dir).filter((name) => !name.startsWith("._"));
 }
 
-// Models can be linked in place from elsewhere on disk instead of copied in (POST /api/link-model).
-// A link reports where its file lives, and whether that file has since been moved or deleted.
-function describeLinkedModel(fullPath) {
+// Keep legacy links visible for safe removal without deleting their targets.
+function describeLinkedModel(fullPath, checkTarget = true) {
   try {
     if (!fs.lstatSync(fullPath).isSymbolicLink()) return {};
     const target = path.resolve(path.dirname(fullPath), fs.readlinkSync(fullPath));
-    return { linkedFrom: target, missing: !fs.existsSync(target) };
+    return { linkedFrom: target, missing: checkTarget && !fs.existsSync(target) };
   } catch (_) {
     return {};
   }
@@ -2038,22 +2038,22 @@ function getLlmModels(catalog = loadCatalog(LLM_MODELS)) {
       .filter((filename) => filename.toLowerCase().endsWith(".gguf"))
       .flatMap((filename) => {
         const fullPath = path.join(LLM_MODELS, filename);
-        const link = describeLinkedModel(fullPath);
-        const detected = link.missing ? null : detectModelKindCached(fullPath);
+        const link = describeLinkedModel(fullPath, false);
+        if (link.linkedFrom) return { filename, sizeBytes: 0, ...link };
+        const detected = detectModelKindCached(fullPath);
         if (detected?.detail === "missing" || detected?.detail === "unreadable") return [];
-        const stat = link.missing ? { size: 0 } : fs.statSync(fullPath, { throwIfNoEntry: false });
+        const stat = fs.statSync(fullPath, { throwIfNoEntry: false });
         if (!stat) return [];
         const sizeBytes = stat.size;
         return {
           filename,
           name: filename,
           sizeBytes,
-          size: link.missing ? "" : formatBytes(sizeBytes),
+          size: formatBytes(sizeBytes),
           format: "GGUF",
           sharedFile: stat.nlink > 1,
           ...describeModel(fullPath, stat, catalog),
           detectedKind: detected?.kind || "unknown",
-          ...link,
         };
       });
   } catch (_) {
@@ -4261,12 +4261,13 @@ function getLlmFeatures(filename, settings) {
   const models = getLlmModels();
   const selected = models.find(m => m.filename === filename);
   if (!selected || selected.isProjector) throw new Error("Select an available text model, not a projector.");
+  if (selected.linkedFrom) throw new Error("Import the original GGUF onto the Pepper drive before loading it.");
   const features = resolveFeatures(selected, models, settings.mmproj);
   const architecture = selected.metadata?.architecture.toLowerCase() || "";
   if (LLAMA_CPP_UNSUPPORTED_ARCHITECTURES[architecture]) {
     throw new Error(`${filename}: ${LLAMA_CPP_UNSUPPORTED_ARCHITECTURES[architecture]}`);
   }
-  return { ...features, displayName: selected.catalog?.name || selected.metadata?.name };
+  return { ...features, choice: choiceFor(selected), displayName: selected.catalog?.name || selected.metadata?.name };
 }
 
 async function startLlm(settings = {}) {
@@ -4281,7 +4282,9 @@ async function startLlm(settings = {}) {
 
   const features = getLlmFeatures(filename, settings);
 
-  const candidates = getLlmBackendCandidates();
+  const cpuRetry = settings.cpuRetry === true;
+  const candidates = getLlmBackendCandidates().filter(backend => !cpuRetry || backend.key === "cpu");
+  if (cpuRetry && !candidates.length) throw new Error("The CPU backend is unavailable. Choose another model.");
   if (candidates.length === 0) {
     throw new Error("llama.cpp is not installed. Run the platform setup script to install the text backend.");
   }
@@ -4297,10 +4300,30 @@ async function startLlm(settings = {}) {
 
   const failures = [];
   for (const backend of sortedCandidates) {
-    for (const profile of buildLlmLoadProfiles(settings, backend)) {
+    // A recovery attempt is limited to the CPU and never pins it for future loads.
+    const profiles = cpuRetry ? [{ name: "cpu-retry", gpuLayers: 0, contextSize: 2048,
+      flashAttn: false, cacheTypeK: "f16", cacheTypeV: "f16", batchSize: 128, ubatchSize: 128 }]
+      : buildLlmLoadProfiles(settings, backend);
+    for (const profile of profiles) {
       try {
         await startLlmWithBackend({ ...settings, __loadProfile: profile }, backend, features);
-        llmSettings.backendFallbacks = failures;
+      } catch (err) {
+        // A runtime conflict requires user confirmation, even if CPU recovery is available.
+        if (err.code === "MODEL_ALREADY_ACTIVE") throw err;
+        const message = err.message || String(err);
+        failures.push({
+          backend: backend.mode,
+          binary: path.basename(backend.path),
+          profile: profile.name,
+          error: message.slice(-500),
+        });
+        console.warn(`  [llm] Load failed on ${backend.mode} (${profile.name}): ${message}`);
+        await killLlm();
+        continue;
+      }
+      llmSettings.backendFallbacks = failures;
+      if (cpuRetry) return features.choice;
+      try {
         updateLlmModelSettings(filename, {
           // Only pin the backend when the first choice worked; a CPU fallback after a
           // failed GPU start must not become the permanent preference.
@@ -4318,24 +4341,18 @@ async function startLlm(settings = {}) {
             flashAttn: llmSettings.flashAttn,
           },
         });
-        return;
-      } catch (err) {
-        const message = err.message || String(err);
-        failures.push({
-          backend: backend.mode,
-          binary: path.basename(backend.path),
-          profile: profile.name,
-          error: message.slice(-500),
-        });
-        console.warn(`  [llm] Load failed on ${backend.mode} (${profile.name}): ${message}`);
-        await killLlm();
+      } catch (error) {
+        console.warn("Could not save machine settings:", error.message);
       }
+      return features.choice;
     }
   }
 
   const last = failures[failures.length - 1];
   llmSettings.backendFallbacks = failures;
-  throw new Error(`Text model failed on all available llama.cpp backends. Last failure: ${last?.error || "unknown error"}`);
+  const error = new Error((cpuRetry ? "CPU retry failed. " : "Model load failed. ") + (last?.error || "Choose another model."));
+  if (!cpuRetry && candidates.some(backend => backend.key === "cpu")) error.code = "CPU_RETRY_AVAILABLE";
+  throw error;
 }
 
 // Older llama.cpp builds take --mmap/--mlock; newer ones only --load-mode. Read the
@@ -4418,8 +4435,8 @@ async function startLlmWithBackend(settings, backend, { supportsThinking, isMult
     flashAttn: effectiveFlashAttn,
     cacheTypeK: effectiveCacheTypeK,
     cacheTypeV: effectiveCacheTypeV,
-    mlock: settings.mlock || llmSettings.mlock || false,
-    mmap: settings.mmap !== false && llmSettings.mmap !== false,
+    mlock: settings.cpuRetry ? false : settings.mlock || llmSettings.mlock || false,
+    mmap: settings.cpuRetry || (settings.mmap !== false && llmSettings.mmap !== false),
     cachePrompt: settings.cachePrompt !== false && llmSettings.cachePrompt !== false,
     defragThold: Number(settings.defragThold) || llmSettings.defragThold || 0.1,
     batchSize: Math.max(128, Math.min(2048, effectiveBatchSize)),
@@ -6029,7 +6046,7 @@ let verifyingModel = false;
 const modelOperations = new Set([
   "verify-model",
   "models", "openvino-models", "start", "benchmark", "restart-backend", "transcribe", "speak",
-  "download-model", "download-openvino-model", "import-model", "link-model", "move-model", "delete-model",
+  "download-model", "download-openvino-model", "import-model", "move-model", "delete-model",
 ]);
 const server = http.createServer(async (req, res) => {
   // CORS preflight
@@ -6192,7 +6209,8 @@ const server = http.createServer(async (req, res) => {
       model.visionAvailable = Boolean(resolveFeatures(model, models).projector);
       model.files = modelFiles(model, models, catalog);
     }
-    return json(res, 200, { models, storage: textStorage(LLM_MODELS, models), catalogWarning: policy.warning });
+    const preference = resolveChoice(readChoice(modelPreference), models);
+    return json(res, 200, { models, preference, storage: textStorage(LLM_MODELS, models), catalogWarning: policy.warning });
   }
 
   if (req.url === "/api/llm/verify-model" && req.method === "POST") {
@@ -6251,20 +6269,33 @@ const server = http.createServer(async (req, res) => {
     const body = await readJsonBody(req, res);
     if (!body) return;
     try {
-      await runExclusiveLlmOperation(() => startLlm(body));
-      return json(res, 200, { ok: true, ready: llmReady, port: PORT_LLM, settings: llmSettings });
+      return await runExclusiveLlmOperation(async () => {
+        const choice = await startLlm(body);
+        const warning = body.rememberSelection === true && llmReady && !res.destroyed
+          ? saveChoice(modelPreference, choice) : "";
+        return json(res, 200, { ok: true, ready: llmReady, port: PORT_LLM, settings: llmSettings, warning });
+      });
     } catch (err) {
+      // Each failed launch cleans up its own process. A preflight error must
+      // leave the existing worker and any queued request alone.
       llmError = err.message || String(err);
-      if (err.code !== "MODEL_ALREADY_ACTIVE") {
-        await runExclusiveLlmOperation(() => killLlm());
-      }
       return json(res, jsonErrorStatus(err), { ok: false, error: llmError, code: err.code || "", activeRuntime: err.activeRuntime || null });
     }
   }
 
-  if (req.url === "/api/llm/stop" && req.method === "POST") {
-    await runExclusiveLlmOperation(() => killLlm());
-    return json(res, 200, { ok: true });
+  if (["/api/llm/stop", "/api/llm/stop?manual=1"].includes(req.url) && req.method === "POST") {
+    const warning = await runExclusiveLlmOperation(async () => {
+      const model = llmReady ? llmSettings.model : null;
+      await killLlm();
+      if (model && req.url.endsWith("?manual=1")) {
+        const choice = readChoice(modelPreference);
+        if (choice && resolveChoice(choice, getLlmModels())?.filename === model) {
+          return saveChoice(modelPreference, { ...choice, unloaded: true });
+        }
+      }
+      return "";
+    });
+    return json(res, 200, { ok: true, warning });
   }
 
   if (req.url === "/api/llm/benchmark" && req.method === "POST") {
@@ -7507,7 +7538,7 @@ async function getLlmfitRecommendations(useCase = "chat", limit = 10) {
   }
 
   // POST /api/move-model { filename, from, to }: refile a model under the right type (a text GGUF
-  // sitting with the image models). Moving a linked model moves only the link.
+  // sitting with the image models).
   if (req.url === "/api/move-model" && req.method === "POST") {
     const body = await readJsonBody(req, res);
     if (!body) return;
@@ -7529,7 +7560,10 @@ async function getLlmfitRecommendations(useCase = "chat", limit = 10) {
     if (loaded) return json(res, 409, { ok: false, error: "Unload the model before moving it." });
     const fromPath = path.join(fromDir, filename);
     const toPath = path.join(toDir, filename);
-    if (!fs.existsSync(fromPath) && !describeLinkedModel(fromPath).linkedFrom) {
+    if (describeLinkedModel(fromPath, false).linkedFrom) {
+      return json(res, 409, { ok: false, error: "Remove the link and import the original file onto the Pepper drive." });
+    }
+    if (!fs.existsSync(fromPath)) {
       return json(res, 404, { ok: false, error: "Model not found." });
     }
     if (fs.existsSync(toPath) || describeLinkedModel(toPath).linkedFrom) {
@@ -7544,115 +7578,6 @@ async function getLlmfitRecommendations(useCase = "chat", limit = 10) {
       return json(res, 200, { ok: true, filename });
     } catch (err) {
       return json(res, err.status || 500, { ok: false, error: `Couldn't move the model: ${err.message}` });
-    }
-  }
-
-  // POST /api/pick-model-file { type }: open the system's own file dialog and return the chosen path.
-  // The page can't learn a file's real location from a browser picker, but this server runs on the same machine.
-  if (req.url === "/api/pick-model-file" && req.method === "POST") {
-    const body = await readJsonBody(req, res);
-    if (!body) return;
-    const extensions = { image: ["safetensors", "ckpt", "gguf"], text: ["gguf"], speech: ["bin"] }[String(body.type || "image")];
-    if (!extensions) return json(res, 400, { ok: false, error: "Browsing is available for image, text and speech models." });
-    const prompt = "Choose a model file to use from where it is";
-    let command;
-    let args;
-    if (process.platform === "darwin") {
-      // "activate" brings the dialog in front of the browser
-      command = "osascript";
-      args = ["-e", "activate", "-e", `POSIX path of (choose file with prompt ${JSON.stringify(prompt)})`];
-    } else if (process.platform === "win32") {
-      const filter = `Model files (${extensions.map((ext) => `*.${ext}`).join(", ")})|${extensions.map((ext) => `*.${ext}`).join(";")}`;
-      command = "powershell";
-      args = ["-NoProfile", "-STA", "-Command", [
-        "Add-Type -AssemblyName System.Windows.Forms",
-        "$d = New-Object System.Windows.Forms.OpenFileDialog",
-        `$d.Title = '${prompt}'`,
-        `$d.Filter = '${filter}'`,
-        "$f = New-Object System.Windows.Forms.Form -Property @{TopMost = $true}",
-        "if ($d.ShowDialog($f) -eq 'OK') { [Console]::Out.Write($d.FileName) }",
-      ].join("; ")];
-    } else {
-      command = "zenity";
-      args = ["--file-selection", `--title=${prompt}`, `--file-filter=Model files | ${extensions.map((ext) => `*.${ext}`).join(" ")}`];
-    }
-    execFile(command, args, { timeout: 10 * 60 * 1000, windowsHide: false }, (err, stdout) => {
-      const picked = String(stdout || "").trim();
-      if (picked) return json(res, 200, { ok: true, path: picked });
-      // Closing the dialog is not an error; a missing helper (no zenity on Linux) is
-      if (err && err.code === "ENOENT") {
-        return json(res, 501, { ok: false, error: "This system has no file dialog helper. Paste the path instead." });
-      }
-      return json(res, 200, { ok: true, path: "", cancelled: true });
-    });
-    return;
-  }
-
-  // POST /api/link-model { path, type }: use a model file where it already is, without copying it
-  if (req.url === "/api/link-model" && req.method === "POST") {
-    const body = await readJsonBody(req, res);
-    if (!body) return;
-    const type = String(body.type || "image");
-    const targets = {
-      image: { dir: MODELS, valid: (name) => /\.(safetensors|ckpt|gguf)$/i.test(name), hint: ".safetensors, .ckpt or .gguf" },
-      text: { dir: LLM_MODELS, valid: (name) => /\.gguf$/i.test(name), hint: ".gguf" },
-      speech: { dir: SPEECH_MODELS, valid: (name) => /\.bin$/i.test(name), hint: ".bin" },
-    };
-    const target = targets[type];
-    if (!target) return json(res, 400, { ok: false, error: "Linking is available for image, text and speech models." });
-
-    // Accept what Finder (Option-Command-C) or Explorer ("Copy as path") puts on the clipboard
-    let source = String(body.path || "").trim().replace(/^["']|["']$/g, "");
-    if (source.startsWith("file://")) source = decodeURIComponent(new URL(source).pathname);
-    if (source.startsWith("~")) source = path.join(os.homedir(), source.slice(1));
-    if (!source || !path.isAbsolute(source)) {
-      return json(res, 400, { ok: false, error: "Paste the full path to the file, starting from the drive or your home folder." });
-    }
-    let stats;
-    try {
-      stats = fs.statSync(source);
-    } catch (_) {
-      return json(res, 404, { ok: false, error: `Nothing was found at ${source}.` });
-    }
-    const filename = path.basename(source);
-    // File it by what it actually is, not by the tab it was added from
-    const detected = stats.isFile() ? detectModelKindCached(source) : { kind: "unknown" };
-    const kind = targets[detected.kind] && targets[detected.kind].valid(filename) ? detected.kind : type;
-    const chosen = targets[kind];
-    if (!stats.isFile() || !chosen.valid(filename)) {
-      return json(res, 400, { ok: false, error: `That isn't a ${type} model file. Choose a ${target.hint} file.` });
-    }
-    if (pathInside(source, chosen.dir)) {
-      return json(res, 400, { ok: false, error: "That file is already in the app's models folder." });
-    }
-    if (chosen.dir === LLM_MODELS) {
-      try { checkTextFile(LLM_MODELS, filename); }
-      catch (err) { return json(res, err.status || 500, { ok: false, error: err.message }); }
-    }
-    const dest = path.join(chosen.dir, filename);
-    if (fs.existsSync(dest) || describeLinkedModel(dest).linkedFrom) {
-      return json(res, 409, { ok: false, error: `A model named ${filename} is already in the app.` });
-    }
-    try {
-      fs.mkdirSync(chosen.dir, { recursive: true });
-      try {
-        fs.symlinkSync(source, dest, "file");
-      } catch (err) {
-        // Windows only allows symlinks in Developer Mode; a hard link also uses no extra space on the same drive
-        if (err.code !== "EPERM" && err.code !== "EACCES") throw err;
-        fs.linkSync(source, dest);
-      }
-      cachedBackendOptions = null;
-      console.log(`  [api] Linked ${kind} model in place: ${source}`);
-      return json(res, 200, { ok: true, filename, linkedFrom: source, kind, detail: detected.detail || "" });
-    } catch (err) {
-      const crossDrive = err.code === "EXDEV";
-      return json(res, 500, {
-        ok: false,
-        error: crossDrive
-          ? "This system can't link to a file on another drive. Use Import a copy instead."
-          : `Couldn't link the file: ${err.message}`,
-      });
     }
   }
 

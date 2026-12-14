@@ -3,7 +3,7 @@ import React, { useRef, useEffect } from "react";
 import { ChevronDown, Power, X } from "lucide-react";
 import { modelName, modelDetails } from "../services/chatModels";
 
-export default function ChatModelPicker({ models, active, busy, onSelect, onOpen, onManage }) {
+export default function ChatModelPicker({ models, active, lastUsed, busy, onSelect, onOpen, onManage }) {
   const trigger = useRef(null);
   const dialog = useRef(null);
   const current = models.find(model => model.filename === active);
@@ -32,7 +32,7 @@ export default function ChatModelPicker({ models, active, busy, onSelect, onOpen
       bottom: !centered && above ? window.innerHeight - rect.top + 8 + "px" : "auto",
       maxHeight: height + "px",
     });
-    (panel.querySelector('[aria-pressed="true"]') || panel.querySelector("[data-choice]:enabled"))?.focus();
+    (panel.querySelector('[aria-pressed="true"]') || panel.querySelector("[data-last-used]") || panel.querySelector("[data-choice]:enabled"))?.focus();
   }
 
   function select(filename) {
@@ -62,13 +62,15 @@ export default function ChatModelPicker({ models, active, busy, onSelect, onOpen
           {!models.length && <p>No chat models found. Add one in Models.</p>}
           {models.map(model => {
             const loaded = active === model.filename;
+            const previous = !active && lastUsed === model.filename;
             const restricted = model.catalog?.status === "restricted";
             return (
-              <button key={model.filename} type="button" data-choice="" aria-pressed={loaded}
+              <button key={model.filename} type="button" data-choice="" data-last-used={previous || undefined} aria-pressed={loaded}
                 disabled={model.missing} title={model.filename} onClick={() => select(model.filename)}>
                 <span className="chat-model-choice-title">
                   <strong>{modelName(model)}</strong>
                   {restricted && <span className="chat-model-warning">Restricted</span>}
+                  {previous && <span className="inventory-badge">Last used</span>}
                   {loaded && <span className="chat-model-menu-badge">Loaded</span>}
                 </span>
                 {model.catalog?.description && <span>{model.catalog.description}</span>}

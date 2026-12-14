@@ -56,3 +56,23 @@ export function historyForModel(messages, vision) {
     content: message.content.map(item => item.type === "image_url" ? "[Image omitted]" : item.text).join("\n"),
   } : message);
 }
+
+// Only explicit choices from chat and Models can change the portable preference.
+// A settings reload or an internal benchmark can start a worker independently.
+export async function loadSelection(start, filename, options, confirm, cancelled = () => false) {
+  const request = { ...options, rememberSelection: true };
+  try {
+    return await start(filename, request);
+  } catch (error) {
+    if (cancelled()) return null;
+    if (error.code !== "CPU_RETRY_AVAILABLE") throw error;
+    const retry = await confirm({
+      title: "Try loading on CPU?",
+      message: error.message + "\n\nRetry with a 2,048-token context and no GPU offload. You can also cancel and choose another model.",
+      confirmLabel: "Retry on CPU",
+      cancelLabel: "Cancel",
+    });
+    if (!retry || cancelled()) return null;
+    return start(filename, { ...request, cpuRetry: true });
+  }
+}

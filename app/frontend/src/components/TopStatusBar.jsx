@@ -16,6 +16,7 @@ function TopStatusBar({
   onToggleSidebar,
   onImageUnloaded,
   onTextUnloaded,
+  showAlert,
 }) {
   // What the server actually has loaded, polled; the screens' own state only knows what was picked
   const [loaded, setLoaded] = useState({ image: null, text: null });
@@ -45,7 +46,8 @@ function TopStatusBar({
         await stopServer();
         onImageUnloaded?.();
       } else {
-        await stopLlm();
+        const { warning } = await stopLlm({ manual: true });
+        if (warning) showAlert({ title: "Model unloaded", message: warning });
         onTextUnloaded?.();
       }
     } catch (err) {

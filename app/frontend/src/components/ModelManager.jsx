@@ -1,8 +1,8 @@
 import ModelDetails from "./ModelDetails";
-import { inventoryGroups, modelBadges, modelName, publisher } from "../services/chatModels";
+import { loadSelection, inventoryGroups, modelBadges, modelName, publisher } from "../services/chatModels";
 import { enabledScreen, features } from "../features";
 import React, { memo, useState, useEffect, useCallback } from "react";
-import { Lock, FolderOpen, DownloadCloud, Loader2, Trash2, Square, AlertTriangle, Search, RefreshCw, X, Link, Link2, HardDrive, Copy, Plus, MoreHorizontal, ExternalLink, Check } from "lucide-react";
+import { Lock, FolderOpen, DownloadCloud, Loader2, Trash2, Square, AlertTriangle, Search, RefreshCw, X, Link, HardDrive, Copy, Plus, MoreHorizontal, ExternalLink, Check } from "lucide-react";
 import "../styles/models.css";
 import { 
   listLocalModels, 
@@ -39,9 +39,7 @@ import {
   downloadTtsModel,
   deleteTtsModel,
   importTtsModel,
-  linkModelFile,
   moveModelFile,
-  pickModelFile,
   getTtsStatus,
   isLocalServerMode
 } from "../services/api";
@@ -421,6 +419,7 @@ function ModelManager({
   const [ttsRunning, setTtsRunning] = useState(false);
   const [discover, setDiscover] = useState(false);
   const [storage, setStorage] = useState(null);
+  const [lastUsed, setLastUsed] = useState(null);
   const [catalogWarning, setCatalogWarning] = useState("");
   const [inventoryError, setInventoryError] = useState("");
   // Never pass the private inventory query into online search.
@@ -444,12 +443,7 @@ function ModelManager({
   const searchRequestRef = React.useRef(0);
   // "Add model" opens the URL / import form; rowMenu is the filename whose "..." menu is open
   const [addOpen, setAddOpen] = useState(false);
-  // How the add panel adds a model: "link" (download URL), "inplace" (use a file where it is), "import" (copy)
   const [addMethod, setAddMethod] = useState("import");
-  const [linkPath, setLinkPath] = useState("");
-  const [isLinking, setIsLinking] = useState(false);
-  const [linkError, setLinkError] = useState("");
-  const [isPicking, setIsPicking] = useState(false);
   const [rowMenu, setRowMenu] = useState(null);
   const pendingCompanionDownloadRef = React.useRef(null);
 
@@ -470,10 +464,11 @@ function ModelManager({
   const displayedLocalModels = activeModelType === "speech" || activeModelType === "tts"
     ? normalizedLocalModels.filter((model) => model.installed)
     : normalizedLocalModels.filter((model) => !model.isProjector);
-  const allModelNames = activeModelType === "speech" || activeModelType === "tts"
-    ? displayedLocalModels.map((model) => model.filename)
-    : normalizedLocalModels.map((model) => model.filename);
-  const modelNames = displayedLocalModels.map((model) => model.filename);
+  const installed = activeModelType === "text"
+    ? normalizedLocalModels.filter(model => !model.missing && !model.linkedFrom)
+    : displayedLocalModels;
+  const allModelNames = installed.map(model => model.filename);
+  const modelNames = installed.filter(model => !model.isProjector).map(model => model.filename);
   const isBusy = loadingModelId !== null || isUnloading;
   
   const openvinoSupported = Boolean(backendOptions?.openvinoNpu?.supported);
@@ -644,6 +639,7 @@ function ModelManager({
         setLocalModels(list.map(normalizeModel).filter((model) => model.filename));
       } else if (activeModelType === "text") {
         const inventory = await getTextInventory();
+        setLastUsed(inventory.preference?.filename);
         setStorage(inventory.storage);
         setCatalogWarning(inventory.catalogWarning || "");
         setLocalModels(inventory.models);
@@ -1030,13 +1026,16 @@ function ModelManager({
     try {
       const cores = textSettings?.threads || specs?.cpu_cores_physical || 4;
       const context = textSettings?.contextSize ?? 0;
-      await startLlm(modelId, {
+      const result = await loadSelection(startLlm, modelId, {
         ...textSettings,
         threads: cores,
         contextSize: context,
         gpuLayers: textSettings?.gpuLayers ?? -1,
         preferredBackend: textSettings?.preferredBackend
-      });
+      }, showConfirm);
+      if (!result) return;
+      if (result.warning) showAlert({ title: "Model loaded", message: result.warning });
+      else setLastUsed(modelId);
       setActiveLlmModel(modelId);
       setLlmRunning(true);
     } catch (err) {
@@ -1328,7 +1327,8 @@ function ModelManager({
       setIsUnloading(true);
       setUnloadProgress({ progress: 50, phase: "Stopping llama.cpp backend process..." });
       try {
-        await stopLlm();
+        const { warning } = await stopLlm({ manual: !runtimeOverride });
+        if (warning) showAlert({ title: "Model unloaded", message: warning });
         setActiveLlmModel(null);
         setLlmRunning(false);
       } catch (e) {
@@ -1503,49 +1503,12 @@ function ModelManager({
     }
   };
 
-  const handleBrowseForFile = async () => {
-    setIsPicking(true);
-    setLinkError("");
-    try {
-      const picked = await pickModelFile(activeModelType);
-      if (picked) setLinkPath(picked);
-    } catch (err) {
-      setLinkError(err.message || String(err));
-    } finally {
-      setIsPicking(false);
-    }
-  };
-
-  const handleLinkSubmit = async (event) => {
-    event.preventDefault();
-    if (!linkPath.trim() || isLinking) return;
-    setIsLinking(true);
-    setLinkError("");
-    try {
-      const result = await linkModelFile(linkPath.trim(), activeModelType);
-      setLinkPath("");
-      setAddOpen(false);
-      setModelSearch("");
-      // The server files it by what the file really is; follow it to that tab
-      const placedElsewhere = result.kind && result.kind !== activeModelType;
-      if (placedElsewhere && enabledScreen(result.kind)) setActiveModelType(result.kind);
-      await fetchModels();
-      showAlert?.({
-        title: placedElsewhere ? `Added as ${kindLabel(result.kind).toLowerCase()} model` : "Model added",
-        message: `${placedElsewhere ? `This file is ${/^[aeiou]/i.test(result.kind) ? "an" : "a"} ${result.kind} model${result.detail ? ` (${result.detail})` : ""}, so it was added to ${kindLabel(result.kind)} models. ` : ""}It stays at ${result.linkedFrom} and uses no extra space. Don't move or delete that file.`,
-      });
-    } catch (err) {
-      setLinkError(err.message || String(err));
-    } finally {
-      setIsLinking(false);
-    }
-  };
   const isUrlDownloading = Boolean(downloadingModelId);
   const fileInputRef = React.useRef(null);
 
   const query = modelSearch.trim().toLowerCase();
   const matchesQuery = (...values) => !query || values.some(value => String(value || "").toLowerCase().includes(query));
-  const installedCount = displayedLocalModels.filter(model => !model.missing).length;
+  const installedCount = modelNames.length;
   const groups = activeModelType === "text" ? inventoryGroups(displayedLocalModels, localSearch)
     : [{ label: "On this computer", items: displayedLocalModels.filter(model => matchesQuery(model.filename, model.name)) }];
   const filteredLocalModels = groups.flatMap(group => group.items);
@@ -1566,14 +1529,10 @@ function ModelManager({
   const typeNoun = activeModelType === "tts" ? "voice" : activeModelType;
   const importAccept = activeModelType === "image" ? ".safetensors,.ckpt" : activeModelType === "text" ? ".gguf" : activeModelType === "speech" ? ".bin" : ".json";
   const fileTypesLabel = activeModelType === "image" ? ".safetensors or .ckpt" : activeModelType === "text" ? ".gguf" : activeModelType === "speech" ? ".bin" : ".json";
-  const canLinkInPlace = activeModelType !== "tts";
-  const isMacClient = typeof navigator !== "undefined" && /mac/i.test(navigator.userAgent || navigator.platform || "");
   const ADD_METHODS = [
-    { id: "link", label: "Download from a link", desc: "Hugging Face URL (online)", Icon: DownloadCloud },
-    ...(canLinkInPlace ? [{ id: "inplace", label: "Use a file where it is", desc: "No copy, no extra space", Icon: HardDrive }] : []),
-    { id: "import", label: "Import a copy", desc: "Copies it to the Pepper drive", Icon: Copy },
+    { id: "import", label: "Import from computer", desc: "Copy a file to the Pepper drive", Icon: Copy },
+    { id: "download", label: "Download from Hugging Face", desc: "Paste a file URL (online)", Icon: DownloadCloud },
   ];
-  const currentAddMethod = ADD_METHODS.some((method) => method.id === addMethod) ? addMethod : "link";
 
   const isModelActive = (filename) => (
     activeModelType === "image" ? activeModel === filename
@@ -1766,7 +1725,10 @@ function ModelManager({
               <button
                 type="button"
                 className="btn btn-primary models-add-btn"
-                onClick={() => setAddOpen((open) => !open)}
+                onClick={() => {
+                  if (!addOpen) setAddMethod("import");
+                  setAddOpen((open) => !open);
+                }}
                 aria-expanded={addPanelVisible}
                 aria-controls="models-add-panel"
               >
@@ -1826,7 +1788,7 @@ function ModelManager({
               <div className="models-add-methods" role="radiogroup" aria-label="How to add the model">
                 {ADD_METHODS.map((method) => {
                   const MethodIcon = method.Icon;
-                  const selected = currentAddMethod === method.id;
+                  const selected = addMethod === method.id;
                   return (
                     <button
                       key={method.id}
@@ -1834,10 +1796,7 @@ function ModelManager({
                       role="radio"
                       aria-checked={selected}
                       className="models-add-method"
-                      onClick={() => {
-                        setAddMethod(method.id);
-                        setLinkError("");
-                      }}
+                      onClick={() => setAddMethod(method.id)}
                     >
                       <MethodIcon size={18} className="models-add-method-icon" aria-hidden="true" />
                       <span className="models-add-method-text">
@@ -1849,7 +1808,7 @@ function ModelManager({
                 })}
               </div>
 
-              {currentAddMethod === "link" && (
+              {addMethod === "download" && (
                 <>
                   <form className="models-url-form" onSubmit={handleUrlDownloadSubmit}>
                     <div className="search-field models-url-field">
@@ -1869,53 +1828,11 @@ function ModelManager({
                       <span>Download</span>
                     </button>
                   </form>
-                  <p className="field-hint models-add-hint">Works with {fileTypesLabel} files. It is saved to the app's models folder.</p>
+                  <p className="field-hint models-add-hint">Pepper saves the {fileTypesLabel} file on its drive.</p>
                 </>
               )}
 
-              {currentAddMethod === "inplace" && (
-                <>
-                  <form className="models-url-form" onSubmit={handleLinkSubmit}>
-                    <div className="search-field models-url-field">
-                      <HardDrive size={16} aria-hidden="true" />
-                      <input
-                        type="text"
-                        spellCheck={false}
-                        autoComplete="off"
-                        placeholder={isMacClient ? "/Users/you/Models/model.safetensors" : "D:\\Models\\model.safetensors"}
-                        aria-label="Path to the model file"
-                        value={linkPath}
-                        onChange={(e) => {
-                          setLinkPath(e.target.value);
-                          setLinkError("");
-                        }}
-                        disabled={isLinking}
-                      />
-                    </div>
-                    <button type="button" className="btn" onClick={handleBrowseForFile} disabled={isPicking || isLinking}>
-                      {isPicking ? <Loader2 size={14} className="models-spin" aria-hidden="true" /> : <FolderOpen size={14} aria-hidden="true" />}
-                      <span>{isPicking ? "Choosing…" : "Browse…"}</span>
-                    </button>
-                    <button type="submit" className="btn btn-primary" disabled={isLinking || !linkPath.trim()}>
-                      {isLinking ? <Loader2 size={14} className="models-spin" aria-hidden="true" /> : <Link2 size={14} aria-hidden="true" />}
-                      <span>Use file</span>
-                    </button>
-                  </form>
-                  {linkError ? (
-                    <p className="models-warning models-add-hint" role="alert">{linkError}</p>
-                  ) : (
-                    <p className="field-hint models-add-hint">
-                      {isPicking
-                        ? "Choose the file in the window that opened. It may be behind this one."
-                        : isMacClient
-                        ? "It stays where it is, so don't move or delete it. Tip: in Finder, Option-Command-C copies a file's path."
-                        : "It stays where it is, so don't move or delete it. Tip: Shift-right-click a file and choose Copy as path."}
-                    </p>
-                  )}
-                </>
-              )}
-
-              {currentAddMethod === "import" && (
+              {addMethod === "import" && (
                 <>
                   <div className="models-add-row models-import-row">
                     <input
@@ -1938,7 +1855,7 @@ function ModelManager({
                       <span>Choose file…</span>
                     </button>
                     <span className="models-import-note">
-                      Pepper copies the {fileTypesLabel} file to its drive. You can move the original afterward.
+                      Choose a {fileTypesLabel} file. The original stays on your computer.
                     </span>
                   </div>
                 </>
@@ -2038,10 +1955,14 @@ function ModelManager({
                         <div className="models-title-line">
                           <span className="row-item-title">{info.title}</span>
                           {text && publisher(model) && <span className="inventory-publisher">{publisher(model)}</span>}
+                          {text && !isActive && lastUsed === filename && <span className="inventory-badge">Last used</span>}
                           {isActive && <span className="models-loaded-tag">Loaded</span>}
                           {model.catalog?.status === "restricted" && <span className="inventory-restricted">Restricted</span>}
                         </div>
-                        {model.changed && !model.missing && <p className="inventory-restricted">File details changed. Verify integrity before loading.</p>}
+                        {text && model.linkedFrom && <p className="inventory-restricted">
+                          {protectedFile ? "Restore the original model on the Pepper drive." : "Remove this link, then import the original file."}
+                        </p>}
+                        {model.changed && !model.missing && !model.linkedFrom && <p className="inventory-restricted">File details changed. Verify integrity before loading.</p>}
                         {text && model.catalog?.description && <p className="inventory-description">{model.catalog.description}</p>}
                         <div className="inventory-facts">
                           {text && modelBadges(model).map(badge => <span key={badge} className="inventory-badge">{badge}</span>)}
@@ -2051,7 +1972,7 @@ function ModelManager({
                           <div className="models-misplaced" role="note">
                             <AlertTriangle size={13} aria-hidden="true" />
                             <span>This is {/^[aeiou]/i.test(belongsIn) ? "an" : "a"} {belongsIn} model, so it won't work here.</span>
-                            {!protectedFile && enabledScreen(belongsIn) && <button
+                            {!protectedFile && !model.linkedFrom && enabledScreen(belongsIn) && <button
                               type="button"
                               className="models-link-btn models-misplaced-btn"
                               onClick={() => handleMoveModel(filename, belongsIn)}
@@ -2064,7 +1985,7 @@ function ModelManager({
                         )}
                       </div>
                       <div className="row-item-actions models-row-actions">
-                        {text && <button type="button" className="btn" aria-label={"Details for " + info.title}
+                        {text && !model.linkedFrom && <button type="button" className="btn" aria-label={"Details for " + info.title}
                           onClick={() => setDetails(model)}>Details</button>}
                         {isActive ? (
                           <button type="button" className="btn" onClick={() => handleUnloadModel()} disabled={isUnloading}>
@@ -2076,7 +1997,7 @@ function ModelManager({
                             type="button"
                             className="btn"
                             onClick={() => handleLoadModel(filename)}
-                            disabled={isBusy || model.missing || Boolean(belongsIn)}
+                            disabled={isBusy || model.missing || (text && !!model.linkedFrom) || Boolean(belongsIn)}
                             aria-label={`Load ${info.title}`}
                           >
                             {isLoadingThis && <Loader2 size={14} className="models-spin" aria-hidden="true" />}

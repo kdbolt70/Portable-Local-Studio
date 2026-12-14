@@ -7,14 +7,14 @@ import {
   stopServer,
   getDownloadProgress,
   getLlmStatus,
-  listLlmModels,
+  getTextInventory,
   streamChatWithLlm,
   startLlm,
   stopLlm,
 } from "../services/api";
 import katex from "katex";
 import ChatModelPicker from "./ChatModelPicker";
-import { modelName, historyForModel, switchWarnings } from "../services/chatModels";
+import { modelName, historyForModel, switchWarnings, loadSelection } from "../services/chatModels";
 import LibraryPicker from "./LibraryPicker";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import "katex/dist/katex.min.css";
@@ -143,6 +143,9 @@ function TextChat({
   };
 
   const [models, setModels] = useState([]);
+  const [preference, setPreference] = useState(undefined);
+  const [inventoryError, setInventoryError] = useState("");
+  const inventoryVersion = useRef(0);
   const [status, setStatus] = useState({ ready: false, running: false, settings: {} });
   const selectedModel = status.ready ? status.settings?.model : "";
   const [messages, setMessages] = useState([]);
@@ -423,8 +426,18 @@ function TextChat({
   }, [activeConversationId, conversations, isBusy]);
 
   const refreshModels = useCallback(async () => {
-    const list = await listLlmModels();
-    setModels(list.filter(model => !model.isProjector));
+    const version = ++inventoryVersion.current;
+    try {
+      const inventory = await getTextInventory();
+      if (version !== inventoryVersion.current) return;
+      setInventoryError("");
+      setPreference(inventory.preference);
+      setModels(inventory.models.filter(model => !model.isProjector && !model.linkedFrom && !model.missing));
+    } catch (error) {
+      if (version !== inventoryVersion.current) return;
+      setModels([]);
+      setInventoryError(error.message || "Model storage unavailable.");
+    }
   }, []);
 
   const refresh = useCallback(async () => {
@@ -434,6 +447,7 @@ function TextChat({
   }, [refreshModels]);
 
   useEffect(() => {
+    if (!visible) return;
     refresh().catch(() => {});
     const timer = setInterval(() => {
       if (switching.current) return;
@@ -452,7 +466,14 @@ function TextChat({
       }).catch(() => {});
     }, 1500);
     return () => clearInterval(timer);
-  }, [refresh]);
+  }, [refresh, visible]);
+
+  // A top-bar unload also changes the startup shortcut.
+  const wasReady = useRef(false);
+  useEffect(() => {
+    if (wasReady.current && !status.ready && visible) refreshModels();
+    wasReady.current = status.ready;
+  }, [status.ready, visible, refreshModels]);
 
   const handleStopGeneration = () => {
     if (abortControllerRef.current) {
@@ -502,6 +523,7 @@ function TextChat({
     if (filename && !model) return;
     switching.current = true;
     statusVersion.current++;
+    let loadedSelection = false;
     try {
       if (model) {
         const warnings = switchWarnings(model, {
@@ -524,27 +546,38 @@ function TextChat({
           await stopServer();
           setServerRunning?.(false);
         }
-        const result = await startLlm(filename, buildTextStartOptions(textSettings));
+        const result = await loadSelection(startLlm, filename, buildTextStartOptions(textSettings),
+          showConfirm, () => cancelLoad.current);
+        if (!result) {
+          await refreshModels();
+          setStatus(await getLlmStatus());
+          return;
+        }
+        loadedSelection = result.ready;
         if (cancelLoad.current) return;
         setStatus({ ...result, running: true });
-        localStorage.setItem("selectedLlmModel", filename);
-        if (tokenUsage.total_tokens + estimateTokens(input) >= result.settings.contextSize) {
+        if (result.warning) showAlert({ title: "Model loaded", message: result.warning });
+        else if (tokenUsage.total_tokens + estimateTokens(input) >= result.settings.contextSize) {
           showAlert({ title: "Chat may be too long", message: "The loaded context is smaller than this estimated chat. Increase context in Settings or start a new chat. Your history is still here." });
         }
       } else {
         setIsBusy(true);
-        await stopLlm();
+        const { warning } = await stopLlm({ manual: true });
+        if (warning) showAlert({ title: "Model unloaded", message: warning });
         setStatus({ ready: false, running: false, settings: {} });
       }
     } catch (err) {
       setStatus(await getLlmStatus().catch(() => ({ ready: false, settings: {} })));
+      await refreshModels();
       if (!cancelLoad.current) showAlert({
         title: model ? "Could not load " + modelName(model) : "Could not unload model",
         message: err.message || String(err), danger: true,
       });
     } finally {
       if (cancelLoad.current) {
-        await stopLlm().catch(() => {});
+        // A failed switch can leave the previous model running.
+        if (loadedSelection) await stopLlm({ manual: true }).catch(() => {});
+        await refreshModels();
         setStatus(await getLlmStatus().catch(() => ({ ready: false, settings: {} })));
         cancelLoad.current = false;
         setUnloadPending(false);
@@ -888,8 +921,26 @@ function TextChat({
     features.standaloneSpeech && { Icon: AudioLines, label: "Turn text into speech", onClick: () => setActiveTab?.("tts") },
   ].filter(Boolean);
 
+  const previous = models.find(model => model.filename === preference?.filename);
+  const idle = !status.ready && !status.running && !isBusy && !dictating;
+  const showChoices = idle && !inventoryError && preference !== undefined && !previous && !preference?.unloaded;
+
   const composer = (
     <div className="chat-composer">
+      {idle && inventoryError && <div className="chat-resume" role="alert">
+        <span>{inventoryError}</span>
+        <button className="btn" type="button" onClick={refreshModels}>Refresh</button>
+      </div>}
+      {idle && !inventoryError && preference && !preference.unloaded && (
+        <div className="chat-resume">
+          {previous ? <>
+            <span>Last used{previous.catalog?.status === "restricted" && " · Restricted"}</span>
+            <button type="button" className="btn" onClick={() => handleModelChange(previous.filename)}>
+              Load {modelName(previous)}
+            </button>
+          </> : <span role="status">{preference.name} is unavailable or changed. Choose another model or check Models.</span>}
+        </div>
+      )}
       {attachments.length > 0 && (
         <div className="chat-attachments">
           {attachments.map((att) => (
@@ -996,7 +1047,7 @@ function TextChat({
           </div>
 
           <div className="chat-composer-toolbar-right">
-            {!dictating && <ChatModelPicker models={models} active={selectedModel} busy={isBusy}
+            {!dictating && <ChatModelPicker models={models} active={selectedModel} lastUsed={previous?.filename} busy={isBusy}
               onSelect={handleModelChange} onOpen={() => refreshModels().catch(() => {})}
               onManage={() => setActiveTab?.("models")} />}
             {features.chatDictation && visible && (
@@ -1048,6 +1099,16 @@ function TextChat({
           <div className="chat-home">
             <h1 className="chat-home-title">What can I help with?</h1>
             {composer}
+            {showChoices && <div className="chat-start-options" role="group" aria-label="Choose a model to start">
+              {models.map(model => (
+                <button type="button" key={model.filename} onClick={() => handleModelChange(model.filename)}>
+                  <strong>{modelName(model)}</strong>
+                  {model.catalog?.status === "restricted" && <span className="chat-model-warning">Restricted</span>}
+                  <small>{model.catalog?.description || model.size}</small>
+                </button>
+              ))}
+              {!models.length && <button type="button" onClick={() => setActiveTab?.("models")}>Add a model</button>}
+            </div>}
             {homeSuggestions.length > 0 && !dictating && <ul className="chat-home-suggestions">
               {homeSuggestions.map(({ Icon, label, onClick }) => (
                 <li key={label}>

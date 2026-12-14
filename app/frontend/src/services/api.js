@@ -90,7 +90,7 @@ async function readJsonResponse(res, fallbackMessage = "The local server returne
     if (data.error === "Unknown API endpoint") {
       throw new Error("Restart the image generator so the local server loads the latest API.");
     }
-    throw new Error(data.error || `Request failed (HTTP ${res.status})`);
+    throw Object.assign(new Error(data.error || "Request failed (HTTP " + res.status + ")"), { code: data.code });
   }
   return data;
 }
@@ -374,13 +374,13 @@ export async function benchmarkLlm(model, options = {}) {
 }
 
 export async function listLlmModels() {
-  return (await getTextInventory()).models.filter(model => !model.missing || !model.packaged);
+  return (await getTextInventory()).models.filter(model => !model.linkedFrom && !model.missing);
 }
 
 export async function getTextInventory() {
   const res = await fetch("/api/llm/models");
   const data = await readJsonResponse(res, "The local server returned invalid text model data.");
-  return { models: (data.models || []).map(normalizeModel), storage: data.storage, catalogWarning: data.catalogWarning };
+  return { models: (data.models || []).map(normalizeModel), preference: data.preference || null, storage: data.storage, catalogWarning: data.catalogWarning };
 }
 
 export async function verifyModel(filename, signal, onProgress) {
@@ -468,13 +468,15 @@ export async function startLlm(model, options = {}) {
       ubatchSize: options.ubatchSize,
       performanceProfile: options.performanceProfile,
       preferredBackend: options.preferredBackend,
+      rememberSelection: options.rememberSelection,
+      cpuRetry: options.cpuRetry,
     }),
   });
   return await readJsonResponse(res, "The local server returned an invalid text backend response.");
 }
 
-export async function stopLlm() {
-  const res = await fetch("/api/llm/stop", { method: "POST" });
+export async function stopLlm({ manual = false } = {}) {
+  const res = await fetch(manual ? "/api/llm/stop?manual=1" : "/api/llm/stop", { method: "POST" });
   return await readJsonResponse(res, "The local server returned an invalid text backend response.");
 }
 
@@ -1246,27 +1248,6 @@ export async function moveModelFile(filename, from, to) {
     body: JSON.stringify({ filename, from, to }),
   });
   return await readJsonResponse(res, "The local server returned an invalid move response.");
-}
-
-// Opens the system file dialog (from the local server) and resolves to the chosen path, or "" if cancelled
-export async function pickModelFile(type) {
-  const res = await fetch("/api/pick-model-file", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ type }),
-  });
-  const data = await readJsonResponse(res, "The local server returned an invalid file dialog response.");
-  return data.path || "";
-}
-
-// Use a model file where it already is: the app keeps a link to it instead of a copy
-export async function linkModelFile(filePath, type) {
-  const res = await fetch("/api/link-model", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path: filePath, type }),
-  });
-  return await readJsonResponse(res, "The local server returned an invalid link response.");
 }
 
 export async function deleteModel(filename) {

@@ -75,3 +75,41 @@
   color: var(--md-sys-color-on-surface-variant);
 }
 .chat-model-warning { color: var(--md-sys-color-error); font-size: .78rem; font-weight: 600; }
+
+.chat-resume {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  font-size: .85rem;
+  color: var(--md-sys-color-on-surface-variant);
+  overflow-wrap: anywhere;
+}
+.chat-resume .btn { max-width: 100%; white-space: normal; height: auto; padding-block: 7px; }
+.chat-start-options {
+  width: min(100%, 800px);
+  overflow-y: auto;
+  max-height: 36vh;
+  margin-top: -12px;
+  padding: 3px;
+}
+.chat-start-options button {
+  display: flex;
+  align-items: center;
+  gap: 4px 10px;
+  flex-wrap: wrap;
+  width: 100%;
+  padding: 9px 14px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: .9rem;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.chat-start-options button:hover { background: var(--sidebar-hover, var(--md-sys-color-surface-variant)); }
+.chat-start-options small { color: var(--md-sys-color-on-surface-variant); font-size: .82rem; }
