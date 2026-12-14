@@ -1139,7 +1139,7 @@ function TextChat({
           </div>
         ) : !hasMessages ? (
           <div className="chat-home">
-            <h1 className="chat-home-title">What should we make today?</h1>
+            <h1 className="chat-home-title">What can I help with?</h1>
             {composer}
             <ul className="chat-home-suggestions">
               {homeSuggestions.map(({ Icon, label, onClick }) => (
