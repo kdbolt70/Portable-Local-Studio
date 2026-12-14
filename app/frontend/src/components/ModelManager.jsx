@@ -1,6 +1,8 @@
+import ModelDetails from "./ModelDetails";
+import { inventoryGroups, modelBadges, modelName, publisher } from "../services/chatModels";
 import { enabledScreen, features } from "../features";
 import React, { memo, useState, useEffect, useCallback } from "react";
-import { FolderOpen, DownloadCloud, Loader2, Trash2, Square, AlertTriangle, Search, X, Link, Link2, HardDrive, Copy, Plus, MoreHorizontal, ExternalLink, Check } from "lucide-react";
+import { FolderOpen, DownloadCloud, Loader2, Trash2, Square, AlertTriangle, Search, RefreshCw, X, Link, Link2, HardDrive, Copy, Plus, MoreHorizontal, ExternalLink, Check } from "lucide-react";
 import "../styles/models.css";
 import { 
   listLocalModels, 
@@ -16,7 +18,7 @@ import {
   pingServer, 
   formatBytes, 
   normalizeModel,
-  listLlmModels,
+  getTextInventory,
   startLlm,
   stopLlm,
   downloadLlmModel,
@@ -410,13 +412,26 @@ function ModelManager({
   const [pendingLoadModel, setPendingLoadModel] = useState(null);
   const [vramWarning, setVramWarning] = useState(null);
   const [backendInfo, setBackendInfo] = useState({ backendMode: "", backendBinary: "", backendDevice: "" });
+  const [details, setDetails] = useState(null);
   const [activeLlmModel, setActiveLlmModel] = useState(null);
   const [llmRunning, setLlmRunning] = useState(false);
   const [activeSpeechModel, setActiveSpeechModel] = useState(null);
   const [speechRunning, setSpeechRunning] = useState(false);
   const [activeTtsModel, setActiveTtsModel] = useState(null);
   const [ttsRunning, setTtsRunning] = useState(false);
-  const [modelSearch, setModelSearch] = useState("");
+  const [discover, setDiscover] = useState(false);
+  const [storage, setStorage] = useState(null);
+  const [inventoryError, setInventoryError] = useState("");
+  // Never pass the private inventory query into online search.
+  const [localSearch, setLocalSearch] = useState("");
+  const [onlineSearch, setOnlineSearch] = useState("");
+  const online = activeTab === "models" && activeModelType === "text" && discover;
+  const modelSearch = online ? onlineSearch : localSearch;
+  const setModelSearch = online ? setOnlineSearch : setLocalSearch;
+  useEffect(() => {
+    if (activeTab !== "models") setDetails(null);
+    if (activeTab !== "models" || activeModelType !== "text") setDiscover(false);
+  }, [activeTab, activeModelType]);
   const [selectedFilters, setSelectedFilters] = useState([]);
   const [huggingFaceModels, setHuggingFaceModels] = useState([]);
   const [isSearchingModels, setIsSearchingModels] = useState(false);
@@ -429,7 +444,7 @@ function ModelManager({
   // "Add model" opens the URL / import form; rowMenu is the filename whose "..." menu is open
   const [addOpen, setAddOpen] = useState(false);
   // How the add panel adds a model: "link" (download URL), "inplace" (use a file where it is), "import" (copy)
-  const [addMethod, setAddMethod] = useState("link");
+  const [addMethod, setAddMethod] = useState("import");
   const [linkPath, setLinkPath] = useState("");
   const [isLinking, setIsLinking] = useState(false);
   const [linkError, setLinkError] = useState("");
@@ -526,7 +541,7 @@ function ModelManager({
     }
   } else if (activeModelType === "text") {
     visibleModelLibrary = [{
-      group: "Recommended text models from Hugging Face",
+      group: hasHuggingFaceResults ? "Hugging Face results" : "Built-in suggestions",
       items: hasHuggingFaceResults ? displayedHuggingFaceModels : TEXT_MODEL_LIBRARY[0].items,
     }];
   } else if (activeModelType === "speech") {
@@ -545,13 +560,14 @@ function ModelManager({
   }
 
   useEffect(() => {
-    if (activeModelType !== "text") return;
+    if (!online) return;
+    const controller = new AbortController();
     const requestId = ++searchRequestRef.current;
     const timer = setTimeout(async () => {
       setIsSearchingModels(true);
       setModelSearchError("");
       try {
-        const result = await searchHuggingFaceModels(modelSearch, selectedFilters, 1);
+        const result = await searchHuggingFaceModels(onlineSearch, selectedFilters, 1, controller.signal);
         if (requestId !== searchRequestRef.current) return;
         const matchingModels = result.models.filter((model) => (
           selectedFilters.every((filterId) => model.tags?.includes(filterId))
@@ -569,9 +585,13 @@ function ModelManager({
       } finally {
         if (requestId === searchRequestRef.current) setIsSearchingModels(false);
       }
-    }, modelSearch ? 400 : 0);
-    return () => clearTimeout(timer);
-  }, [activeModelType, modelSearch, selectedFilters]);
+    }, onlineSearch ? 400 : 0);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+      searchRequestRef.current++;
+    };
+  }, [online, onlineSearch, selectedFilters]);
 
   const toggleModelFilter = (filterId) => {
     setSelectedFilters((current) => (
@@ -582,15 +602,17 @@ function ModelManager({
   };
 
   const handleLoadMoreModels = async () => {
-    if (isLoadingMoreModels || !hasMoreModels) return;
+    if (!online || isLoadingMoreModels || !hasMoreModels) return;
+    const requestId = searchRequestRef.current;
     const nextPage = modelSearchPage + 1;
     setIsLoadingMoreModels(true);
     setModelSearchError("");
     try {
       const [result] = await Promise.all([
-        searchHuggingFaceModels(modelSearch, selectedFilters, nextPage),
+        searchHuggingFaceModels(onlineSearch, selectedFilters, nextPage),
         new Promise((resolve) => setTimeout(resolve, 350)),
       ]);
+      if (requestId !== searchRequestRef.current) return;
       const matchingModels = result.models.filter((model) => (
         selectedFilters.every((filterId) => model.tags?.includes(filterId))
       ));
@@ -601,23 +623,28 @@ function ModelManager({
       setModelSearchPage(result.page);
       setHasMoreModels(result.hasMore);
     } catch (err) {
+      if (requestId !== searchRequestRef.current) return;
       setModelSearchError(err.message || "Could not load more Hugging Face models.");
     } finally {
       setIsLoadingMoreModels(false);
     }
   };
   
-  const getLocalModelInfo = (modelId) => localModels.map(normalizeModel).find((model) => model.filename === modelId);
+  const getLocalModelInfo = (modelId) => normalizedLocalModels.find(model => model.filename === modelId);
+  const displayTitle = id => activeModelType === "text" ? modelName(getLocalModelInfo(id) || { filename: id })
+    : describeModelFile(id).title;
 
   const fetchModels = useCallback(async () => {
     setIsLoadingModels(true);
+    setInventoryError("");
     try {
       if (activeModelType === "image") {
         const list = await listLocalModels();
         setLocalModels(list.map(normalizeModel).filter((model) => model.filename));
       } else if (activeModelType === "text") {
-        const list = await listLlmModels();
-        setLocalModels(list.map(normalizeModel).filter((model) => model.filename));
+        const inventory = await getTextInventory();
+        setStorage(inventory.storage);
+        setLocalModels(inventory.models);
       } else if (activeModelType === "speech") {
         const list = await listSpeechModels();
         setLocalModels(list.filter((model) => model.filename));
@@ -626,7 +653,8 @@ function ModelManager({
         setLocalModels(list.filter((model) => model.filename));
       }
     } catch (e) {
-      console.error(e);
+      setInventoryError(e.message || "Could not read model storage.");
+      setStorage(null);
       setLocalModels([]);
     } finally {
       setIsLoadingModels(false);
@@ -656,6 +684,8 @@ function ModelManager({
           backendMode: sdStatus.settings?.backendMode || sdStatus.loading?.backendMode || "",
           backendBinary: sdStatus.settings?.backendBinary || sdStatus.loading?.backendBinary || "",
           backendDevice: sdStatus.settings?.backendDevice || sdStatus.loading?.device || "",
+          contextSize: llmStatus.ready ? llmStatus.settings?.contextSize : null,
+          contextModel: llmStatus.ready ? llmStatus.settings?.model : null,
           llmBackendMode: llmStatus.settings?.backendMode || llmStatus.settings?.backendBinary || "",
           speechBackendMode: speechStatus.settings?.backendMode || speechStatus.backendMode || "",
           ttsBackendMode: ttsStatus.settings?.backendMode || ttsStatus.backendMode || "",
@@ -988,9 +1018,10 @@ function ModelManager({
       const cores = textSettings?.threads || specs?.cpu_cores_physical || 4;
       const context = textSettings?.contextSize ?? 0;
       await startLlm(modelId, {
+        ...textSettings,
         threads: cores,
         contextSize: context,
-        gpuLayers: -1,
+        gpuLayers: textSettings?.gpuLayers ?? -1,
         preferredBackend: textSettings?.preferredBackend
       });
       setActiveLlmModel(modelId);
@@ -1054,6 +1085,12 @@ function ModelManager({
   };
 
   const handleLoadModel = async (modelId) => {
+    const model = getLocalModelInfo(modelId);
+    if (model?.catalog?.status === "restricted" && !await showConfirm({
+      title: "Load " + modelName(model) + "?",
+      message: model.catalog.description || "This model is restricted to testing.",
+      confirmLabel: "Load model", danger: true,
+    })) return;
     if (blockLoadIfOtherRuntimeActive(modelId, activeModelType)) {
       return;
     }
@@ -1488,12 +1525,12 @@ function ModelManager({
   const isUrlDownloading = Boolean(downloadingModelId);
   const fileInputRef = React.useRef(null);
 
-  // Client-side name filter for both lists. On the Text tab the same query also
-  // drives the Hugging Face search (see the effect above), so remote results are
-  // not filtered a second time.
   const query = modelSearch.trim().toLowerCase();
-  const matchesQuery = (...values) => !query || values.some((value) => String(value || "").toLowerCase().includes(query));
-  const filteredLocalModels = displayedLocalModels.filter((model) => matchesQuery(model.filename, model.name));
+  const matchesQuery = (...values) => !query || values.some(value => String(value || "").toLowerCase().includes(query));
+  const installedCount = displayedLocalModels.filter(model => !model.missing).length;
+  const groups = activeModelType === "text" ? inventoryGroups(displayedLocalModels, localSearch)
+    : [{ label: "On this computer", items: displayedLocalModels.filter(model => matchesQuery(model.filename, model.name)) }];
+  const filteredLocalModels = groups.flatMap(group => group.items);
   const libraryUsesRemoteSearch = activeModelType === "text" && hasHuggingFaceResults;
   const filteredLibrary = visibleModelLibrary
     .map((section) => ({
@@ -1514,9 +1551,9 @@ function ModelManager({
   const canLinkInPlace = activeModelType !== "tts";
   const isMacClient = typeof navigator !== "undefined" && /mac/i.test(navigator.userAgent || navigator.platform || "");
   const ADD_METHODS = [
-    { id: "link", label: "Download from a link", desc: "Paste a Hugging Face URL", Icon: DownloadCloud },
+    { id: "link", label: "Download from a link", desc: "Hugging Face URL (online)", Icon: DownloadCloud },
     ...(canLinkInPlace ? [{ id: "inplace", label: "Use a file where it is", desc: "No copy, no extra space", Icon: HardDrive }] : []),
-    { id: "import", label: "Import a copy", desc: "Copies it into the app", Icon: Copy },
+    { id: "import", label: "Import a copy", desc: "Copies it to the Pepper drive", Icon: Copy },
   ];
   const currentAddMethod = ADD_METHODS.some((method) => method.id === addMethod) ? addMethod : "link";
 
@@ -1557,7 +1594,7 @@ function ModelManager({
     downloadingModelId === `${model.filename}.zip` ||
     (model.backendType === "openvino-npu" && downloadingModelId === model.name)
   );
-  const libraryDownloadVisible = filteredLibrary.some((section) => section.items.some(isLibraryItemDownloading));
+  const libraryDownloadVisible = (online || activeModelType !== "text") && filteredLibrary.some((section) => section.items.some(isLibraryItemDownloading));
 
   const MODEL_TYPES = [
     { id: "image", label: "Image" },
@@ -1651,12 +1688,12 @@ function ModelManager({
 
   const localEmptyTitle = query
     ? `No ${typeNoun} models match "${modelSearch.trim()}"`
-    : `No ${typeNoun} models on this computer yet`;
+    : `No ${typeNoun} models on the Pepper drive yet`;
   const localEmptyHint = query
     ? "Try a different name or clear the search."
     : activeModelType === "tts"
     ? "Install Kokoro from the library below, or import a .json manifest."
-    : "Download one from the library below, or import a file.";
+    : "Use Add model to import a file or open Discover to browse online.";
 
   // Close the row "..." menu on an outside click or Escape
   useEffect(() => {
@@ -1699,8 +1736,8 @@ function ModelManager({
                   type="search"
                   value={modelSearch}
                   onChange={(event) => setModelSearch(event.target.value)}
-                  placeholder={activeModelType === "text" ? "Search models and Hugging Face" : "Search models"}
-                  aria-label={activeModelType === "text" ? "Search models and Hugging Face" : "Search models"}
+                  placeholder={online ? "Search Hugging Face" : "Search my models"}
+                  aria-label={online ? "Search Hugging Face" : "Search my models"}
                 />
                 {modelSearch && (
                   <button type="button" className="models-search-clear" onClick={() => setModelSearch("")} aria-label="Clear search">
@@ -1720,6 +1757,22 @@ function ModelManager({
               </button>
             </div>
           </header>
+
+          {activeModelType === "text" && (
+            <div className="inventory-nav">
+              <div className="segmented" role="group" aria-label="Model sources">
+                <button type="button" className="segmented-item" aria-pressed={!online}
+                  onClick={() => { setDiscover(false); setAddOpen(false); fetchModels(); }}>My models</button>
+                <button type="button" className="segmented-item" aria-pressed={online}
+                  title="Search Hugging Face online" onClick={() => { setAddOpen(false); setDiscover(true); }}>
+                  Discover <ExternalLink size={13} aria-hidden="true" />
+                </button>
+              </div>
+              {!online && <button type="button" className="btn" disabled={isLoadingModels} onClick={fetchModels}>
+                <RefreshCw size={14} aria-hidden="true" /> Refresh
+              </button>}
+            </div>
+          )}
 
           {MODEL_TYPES.length > 1 && <div className="segmented models-tabs" role="tablist" aria-label="Model type">
             {MODEL_TYPES.map((type, index) => {
@@ -1867,7 +1920,7 @@ function ModelManager({
                       <span>Choose file…</span>
                     </button>
                     <span className="models-import-note">
-                      A {fileTypesLabel} file is copied into the app, so it keeps working if the original moves. The copy uses disk space.
+                      Pepper copies the {fileTypesLabel} file to its drive. You can move the original afterward.
                     </span>
                   </div>
                 </>
@@ -1894,17 +1947,21 @@ function ModelManager({
             </section>
           )}
 
-          {/* On this computer */}
-          <h2 className="page-section-label models-section-label">
-            <span>On this computer</span>
-            {!isLoadingModels && <span className="models-count">{filteredLocalModels.length}</span>}
-          </h2>
+          {inventoryError && <p role="alert" className="models-warning">{inventoryError}</p>}
+          {!online && <>
+          {activeModelType === "text" && !isLoadingModels && !inventoryError && (
+            <div className="inventory-summary">
+              <span><HardDrive size={17} aria-hidden="true" /> {installedCount} chat {installedCount === 1 ? "model" : "models"}</span>
+              {storage && <span>{formatBytes(storage.usedBytes)} of local GGUF files</span>}
+              <span>{storage?.freeBytes != null ? formatBytes(storage.freeBytes) + " free on Pepper drive" : "Free space unavailable"}</span>
+            </div>
+          )}
 
           {modelLoadProgress && !loadRowVisible && (
             <div className="row-list models-standalone">
               <div className="row-item models-stack-item">
                 <div className="row-item-main">
-                  <div className="row-item-title">{describeModelFile(modelLoadProgress.model).title}</div>
+                  <div className="row-item-title">{displayTitle(modelLoadProgress.model)}</div>
                   {renderLoadProgress()}
                 </div>
               </div>
@@ -1916,28 +1973,32 @@ function ModelManager({
               <Loader2 size={16} className="models-spin" aria-hidden="true" />
               <span>Looking for models…</span>
             </div>
-          ) : filteredLocalModels.length === 0 ? (
+          ) : inventoryError ? null : filteredLocalModels.length === 0 ? (
             <div className="row-list">
               <div className="empty-state">
                 <div className="empty-state-title">{localEmptyTitle}</div>
                 <div>{localEmptyHint}</div>
               </div>
             </div>
-          ) : (
+          ) : groups.map(({ label, items }) => items.length > 0 && (
+            <section key={label} className="inventory-group" aria-label={label}>
+            <h2 className="page-section-label models-section-label">{label} <span className="models-count">{items.length}</span></h2>
             <ul className="row-list">
-              {filteredLocalModels.map((model) => {
+              {items.map((model) => {
                 const filename = model.filename;
                 const isActive = isModelActive(filename);
                 const isLoadingThis = loadingModelId === filename;
                 // Some runtimes put a note in "size"; only show it when it is an actual size
                 const rawSize = model.size || formatBytes(model.sizeBytes);
                 const sizeLabel = /^\s*~?\d/.test(String(rawSize || "")) ? rawSize : null;
-                const info = describeModelFile(filename, model.name);
+                const text = activeModelType === "text";
+                const info = text ? { title: modelName(model), details: [model.metadata?.quantization] }
+                  : describeModelFile(filename, model.name);
                 const meta = [
                   model.missing ? "File not found" : sizeLabel,
                   ...info.details,
                   model.linkedFrom ? `Linked from ${shortPath(model.linkedFrom)}` : null,
-                  localDetailLabel(model),
+                  !text && localDetailLabel(model),
                   isActive && activeBackendLabel ? `Running on ${activeBackendLabel}` : null,
                 ].filter(Boolean).join(" · ");
                 const menuOpen = rowMenu === filename;
@@ -1954,9 +2015,15 @@ function ModelManager({
                       <div className="row-item-main" title={model.linkedFrom || filename}>
                         <div className="models-title-line">
                           <span className="row-item-title">{info.title}</span>
+                          {text && publisher(model) && <span className="inventory-publisher">{publisher(model)}</span>}
                           {isActive && <span className="models-loaded-tag">Loaded</span>}
+                          {model.catalog?.status === "restricted" && <span className="inventory-restricted">Restricted</span>}
                         </div>
-                        {meta && <div className="row-item-meta models-meta">{meta}</div>}
+                        {text && model.catalog?.description && <p className="inventory-description">{model.catalog.description}</p>}
+                        <div className="inventory-facts">
+                          {text && modelBadges(model).map(badge => <span key={badge} className="inventory-badge">{badge}</span>)}
+                          {meta && <span className="models-meta">{meta}</span>}
+                        </div>
                         {belongsIn && (
                           <div className="models-misplaced" role="note">
                             <AlertTriangle size={13} aria-hidden="true" />
@@ -1974,6 +2041,8 @@ function ModelManager({
                         )}
                       </div>
                       <div className="row-item-actions models-row-actions">
+                        {text && <button type="button" className="btn" aria-label={"Details for " + info.title}
+                          onClick={() => setDetails(model)}>Details</button>}
                         {isActive ? (
                           <button type="button" className="btn" onClick={() => handleUnloadModel()} disabled={isUnloading}>
                             {isUnloading && <Loader2 size={14} className="models-spin" aria-hidden="true" />}
@@ -1984,14 +2053,14 @@ function ModelManager({
                             type="button"
                             className="btn"
                             onClick={() => handleLoadModel(filename)}
-                            disabled={isBusy}
+                            disabled={isBusy || model.missing || Boolean(belongsIn)}
                             aria-label={`Load ${info.title}`}
                           >
                             {isLoadingThis && <Loader2 size={14} className="models-spin" aria-hidden="true" />}
                             <span>{isLoadingThis ? "Loading" : "Load"}</span>
                           </button>
                         )}
-                        <div className="models-row-menu">
+                        {!model.catalog?.included && <div className="models-row-menu">
                           <button
                             type="button"
                             className="icon-btn"
@@ -2017,11 +2086,11 @@ function ModelManager({
                                 title={isActive ? "Unload it first" : undefined}
                               >
                                 <Trash2 size={15} aria-hidden="true" />
-                                <span>{model.linkedFrom ? "Remove from app (keeps the file)" : "Delete from this computer"}</span>
+                                <span>{model.linkedFrom ? "Remove from app (keeps the file)" : "Delete from drive"}</span>
                               </button>
                             </div>
                           )}
-                        </div>
+                        </div>}
                       </div>
                     </div>
                     {loadRowId === filename && renderLoadProgress()}
@@ -2038,10 +2107,20 @@ function ModelManager({
                 );
               })}
             </ul>
+            </section>
+          ))}
+          {activeModelType === "text" && !query && !isLoadingModels && !inventoryError &&
+            groups[0].items.length > 0 && !groups[1].items.length && (
+              <section className="inventory-group">
+                <h2 className="page-section-label">My additional models</h2>
+                <p className="inventory-description">Models you import or download will appear here.</p>
+              </section>
           )}
+          </>}
 
-          {/* Library */}
-          <h2 className="page-section-label">Library</h2>
+          {(online || activeModelType !== "text") && <>
+          <h2 className="page-section-label">{online ? "Discover on Hugging Face" : "Library"}</h2>
+          {online && <p className="inventory-description">Searches and downloads use the internet. Search terms and filters go to Hugging Face.</p>}
 
           {activeModelType === "text" && (
             <div className="models-library-tools">
@@ -2130,7 +2209,7 @@ function ModelManager({
                     >
                       <div className="models-card-title">
                         <span>{model.name}</span>
-                        {isRecommended && (
+                        {!online && isRecommended && (
                           <span
                             className="models-fit-dot"
                             role="img"
@@ -2207,8 +2286,14 @@ function ModelManager({
               </button>
             </div>
           )}
+          </>}
         </div>
       </div>
+
+      {details && activeTab === "models" && (
+        <ModelDetails model={details} onClose={() => setDetails(null)}
+          runtime={backendInfo.contextModel === details.filename && activeLlmModel === details.filename ? backendInfo : null} />
+      )}
 
       {pendingLoadModel && (
         <div className="models-dialog-backdrop">
@@ -2218,7 +2303,7 @@ function ModelManager({
               <span>Another model is loaded</span>
             </h3>
             <p className="models-dialog-body">
-              "{pendingLoadModel.activeRuntime?.model}" is loaded as the {(pendingLoadModel.activeRuntime?.label || "active").toLowerCase()} model. Unload it before loading "{pendingLoadModel.modelId}" as the {getModelTypeLabel(pendingLoadModel.targetType).toLowerCase()} model.
+              "{pendingLoadModel.activeRuntime?.type === "text" ? displayTitle(pendingLoadModel.activeRuntime.model) : pendingLoadModel.activeRuntime?.model}" is loaded as the {(pendingLoadModel.activeRuntime?.label || "active").toLowerCase()} model. Unload it before loading "{displayTitle(pendingLoadModel.modelId)}" as the {getModelTypeLabel(pendingLoadModel.targetType).toLowerCase()} model.
             </p>
             <div className="models-dialog-actions">
               <button type="button" className="btn" onClick={() => setPendingLoadModel(null)} disabled={isUnloading}>

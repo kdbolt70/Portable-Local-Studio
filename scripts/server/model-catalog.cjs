@@ -4,6 +4,14 @@ const { readGguf } = require("./gguf.cjs");
 
 const states = new Set(["detected", "verified", "unsupported", "unknown"]);
 const digest = /^[a-f0-9]{64}$/;
+// Only public repository coordinates and a license label travel with the disk.
+// Never forward credentials, query strings or private review notes.
+function publicSource(source) {
+  const match = /^https:\/\/huggingface\.co\/([\w.-]+)\/([\w.-]+)\/?$/.exec(source?.url || "");
+  if (!match || match.slice(1).some(part => part === "." || part === "..")) return undefined;
+  return { url: match[0], provider: match[1], license: typeof source.license === "string" ? source.license : "" };
+}
+
 function loadCatalog(dir) {
   // Deployment hashes the files. This inexpensive change check is a cache
   // invalidator, not cryptographic verification of an untrusted drive.
@@ -40,6 +48,8 @@ function describeModel(file, stat, catalog) {
   return {
     metadata, capabilities, isProjector: metadata.isProjector,
     catalog: entry && {
+      source: publicSource(entry.source),
+      included: entry.included === true,
       id: entry.id, name: entry.name, publisher: entry.publisher, description: entry.description,
       category: entry.category, status: entry.status, sha256: entry.sha256,
       visionProjector: entry.companions?.visionProjector,
@@ -73,4 +83,4 @@ function resolveFeatures(model, models, requested) {
   const isMultimodal = !!projector || !!expected || ["detected", "verified"].includes(capabilities?.vision);
   return { supportsThinking, isMultimodal, projector };
 }
-module.exports = { loadCatalog, describeModel, resolveFeatures, matchingProjectors };
+module.exports = { publicSource, loadCatalog, describeModel, resolveFeatures, matchingProjectors };

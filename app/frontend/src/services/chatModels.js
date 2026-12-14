@@ -2,12 +2,35 @@ export function modelName(model) {
   return model?.catalog?.name || model?.metadata?.name || model?.filename?.replace(/\.gguf$/i, "") || "Select model";
 }
 
+export function modelBadges(model) {
+  const badges = [];
+  if (model.visionAvailable) badges.push("Images");
+  else if (model.catalog?.visionProjector) badges.push("Projector missing");
+  if (["verified", "detected"].includes(model.capabilities?.thinking)) badges.push("Think");
+  if (model.capabilities?.toolCalling === "verified") badges.push("Tools");
+  if (model.catalog?.category === "coding") badges.push("Coding");
+  return badges;
+}
+
 export function modelDetails(model) {
-  const details = [model.size, model.metadata?.quantization];
-  if (model.visionAvailable) details.push("Images");
-  else if (model.catalog?.visionProjector) details.push("Projector missing");
-  if (["verified", "detected"].includes(model.capabilities?.thinking)) details.push("Think");
-  return details.filter(Boolean).join(" · ");
+  return [model.size, model.metadata?.quantization, ...modelBadges(model)].filter(Boolean).join(" \u00b7 ");
+}
+
+export function publisher(model) {
+  return model.catalog?.publisher || model.metadata?.publisher;
+}
+
+export function inventoryGroups(models, search) {
+  const query = search.trim().toLowerCase();
+  const included = [], extra = [];
+  for (const model of models) {
+    if (model.isProjector) continue;
+    const fields = [modelName(model), publisher(model), model.filename, model.catalog?.description,
+      model.catalog?.status, model.metadata?.quantization, ...modelBadges(model)];
+    if (query && !fields.some(field => String(field || "").toLowerCase().includes(query))) continue;
+    (model.catalog?.included === true ? included : extra).push(model);
+  }
+  return [{ label: "Included with Pepper", items: included }, { label: "My additional models", items: extra }];
 }
 
 export function switchWarnings(model, { images, tokens, contextSize }) {

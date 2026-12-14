@@ -38,3 +38,19 @@ test("a text-only turn omits images without mutating the original chat", async (
   assert.equal(historyForModel(messages, false)[0].content, "Read this\n[Image omitted]");
   assert.equal(historyForModel(messages, true)[0].content[1].image_url.url, "data:image/png");
 });
+
+test("packaging and restrictions are independent and search honors local metadata", async () => {
+  const { inventoryGroups } = await helpers;
+  const shipped = { filename: "one.gguf", catalog: { included: true, status: "restricted", publisher: "Example" } };
+  const extra = { filename: "two.gguf", metadata: { name: "Other" }, catalog: { status: "testing" } };
+  const models = [extra, shipped, { isProjector: true }];
+  assert.deepEqual(inventoryGroups(models, "").map(group => group.items), [[shipped], [extra]]);
+  assert.deepEqual(inventoryGroups(models, "EXAMPLE").map(group => group.items), [[shipped], []]);
+  assert.deepEqual(inventoryGroups(models, " Other ")[1].items, [extra]);
+});
+
+test("badges expose only verified tools and curated coding specialties", async () => {
+  const { modelBadges } = await helpers;
+  assert.deepEqual(modelBadges({ filename: "coder.gguf", capabilities: { toolCalling: "detected" } }), []);
+  assert.deepEqual(modelBadges({ catalog: { category: "coding" }, capabilities: { toolCalling: "verified" } }), ["Tools", "Coding"]);
+});

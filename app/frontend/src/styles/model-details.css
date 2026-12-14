@@ -1,0 +1,49 @@
+.model-details {
+  width: min(620px, calc(100vw - 28px));
+  max-height: min(860px, calc(100dvh - 36px));
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border-color);
+  border-radius: 20px;
+  background: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface);
+  box-shadow: 0 18px 65px rgb(0 0 0 / 22%);
+  font-size: .89rem;
+  text-align: left;
+  line-height: 1.45;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.model-details[open] { display: flex; flex-direction: column; }
+.model-details::backdrop { background: rgb(0 0 0 / 35%); }
+.model-details header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  padding: 20px 22px 14px;
+  border-bottom: 1px solid var(--border-color);
+  gap: 12px;
+}
+.model-details h2 { font-size: 1.2rem; margin: 0; }
+.model-details h3, .model-details summary { font-size: .94rem; margin: 0 0 10px; font-weight: 600; }
+.model-details p { margin: 7px 0 0; color: var(--md-sys-color-on-surface-variant); font-size: .84rem; }
+.model-details-scroll { padding: 10px 22px 18px; overflow-y: auto; overscroll-behavior: contain; }
+.model-details section, .model-details details { padding: 15px 0; }
+.model-details section + section, .model-details details { border-top: 1px solid var(--border-color); }
+.model-details dl { display: grid; gap: 6px; margin: 0; }
+.model-details dl > div { display: flex; gap: 12px; justify-content: space-between; }
+.model-details dt { color: var(--md-sys-color-outline); }
+.model-details dd { margin: 0; text-align: right; }
+.model-details dd span { display: inline-block; text-transform: capitalize; }
+.model-details [data-rating="verified"] { color: var(--md-sys-color-success); }
+.model-details .model-check-alert { color: var(--md-sys-color-error); }
+.model-details a { color: inherit; }
+.model-details summary { cursor: pointer; }
+.model-details code { display: block; font-size: .8rem; user-select: text; overflow-wrap: anywhere; }
+.model-check-actions { display: flex; align-items: center; gap: 10px; margin: 12px 0; }
+.model-check-actions progress { min-width: 0; flex: 1; accent-color: var(--md-sys-color-primary); }
+.model-check-result { margin-top: 10px; }
+@media (max-width: 520px) {
+  .model-details header { padding: 14px; }
+  .model-details-scroll { padding: 6px 14px 12px; }
+}

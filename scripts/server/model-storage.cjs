@@ -23,4 +23,16 @@ function modelStorage(studio, developmentRoot) {
   return { ...directories, available: () => fs.existsSync(root) };
 }
 
-module.exports = { modelStorage };
+function textStorage(directory, models) {
+  // Count each local GGUF once, including projectors, independent of the UI filter.
+  const usedBytes = models.reduce((sum, model) =>
+    sum + (model.linkedFrom || model.missing ? 0 : model.sizeBytes), 0);
+  try {
+    const { bavail, bsize } = fs.statfsSync(directory);
+    return { usedBytes, freeBytes: bavail * bsize };
+  } catch {
+    return { usedBytes, freeBytes: null };
+  }
+}
+
+module.exports = { modelStorage, textStorage };

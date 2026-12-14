@@ -13,6 +13,7 @@ const { spawn, spawnSync, execSync, exec, execFile } = require("child_process");
 const { comprehensiveWebSearch } = require("../search/core");
 const { libraryCatalog, searchLibrary } = require("../search/library");
 const { openPdf } = require("../search/collections");
+const { modelFiles, verifyFiles } = require("./model-integrity.cjs");
 const { loadCatalog, describeModel, resolveFeatures } = require("./model-catalog.cjs");
 const { detectModelKindCached } = require("./model-kind.cjs");
 
@@ -91,7 +92,7 @@ if (osPlatform === "win32") {
     BACKEND_PATH = BACKEND_PATHS.linuxVulkan;
   }
 }
-const { modelStorage } = require("./model-storage.cjs");
+const { modelStorage, textStorage } = require("./model-storage.cjs");
 const { MODELS, LLM_MODELS, SPEECH_MODELS, TTS_MODELS, TTS_CACHE, OPENVINO_MODELS, available: modelStorageAvailable } =
   modelStorage(ROOT, process.env.PEPPER_ROOT);
 const CHAT_HISTORY = path.join(ROOT, "app", "chat-history");
@@ -2030,9 +2031,8 @@ function detectedKindFor(fullPath, link = {}) {
   return link.missing ? "unknown" : detectModelKindCached(fullPath).kind;
 }
 
-function getLlmModels() {
+function getLlmModels(catalog = loadCatalog(LLM_MODELS)) {
   try {
-    const catalog = loadCatalog(LLM_MODELS);
     return readdirVisible(LLM_MODELS)
       .filter((filename) => filename.toLowerCase().endsWith(".gguf"))
       .flatMap((filename) => {
@@ -6006,7 +6006,9 @@ function json(res, code, obj) {
 }
 
 // ── HTTP Server ───────────────────────────────────────────────────────────────
+let verifyingModel = false;
 const modelOperations = new Set([
+  "verify-model",
   "models", "openvino-models", "start", "benchmark", "restart-backend", "transcribe", "speak",
   "download-model", "download-openvino-model", "import-model", "link-model", "move-model", "delete-model",
 ]);
@@ -6162,11 +6164,40 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.url === "/api/llm/models" && req.method === "GET") {
-    const models = getLlmModels();
+    const catalog = loadCatalog(LLM_MODELS);
+    const models = getLlmModels(catalog);
     for (const model of models) {
-      if (!model.isProjector) model.visionAvailable = Boolean(resolveFeatures(model, models).projector);
+      if (model.isProjector) continue;
+      model.visionAvailable = Boolean(resolveFeatures(model, models).projector);
+      model.files = modelFiles(model, models, catalog);
     }
-    return json(res, 200, { models });
+    return json(res, 200, { models, storage: textStorage(LLM_MODELS, models) });
+  }
+
+  if (req.url === "/api/llm/verify-model" && req.method === "POST") {
+    const body = await readJsonBody(req, res);
+    if (!body) return;
+    if (verifyingModel) return json(res, 409, { error: "Another model check is running." });
+    const catalog = loadCatalog(LLM_MODELS);
+    const models = getLlmModels(catalog);
+    const model = models.find(m => m.filename === body.filename && !m.isProjector);
+    if (!model) return json(res, 404, { error: "Model unavailable. Refresh My models." });
+    const controller = new AbortController();
+    res.once("close", () => controller.abort());
+    res.writeHead(200, { "Content-Type": "application/x-ndjson", "Cache-Control": "no-store" });
+    const send = data => res.write(JSON.stringify(data) + "\n");
+    verifyingModel = true;
+    try {
+      const files = modelFiles(model, models, catalog);
+      const results = await verifyFiles(LLM_MODELS, files, controller.signal, send);
+      send({ results });
+    } catch (err) {
+      if (!controller.signal.aborted) send({ error: err.code ? "Cannot read the model. Check the drive and retry." : err.message });
+    } finally {
+      verifyingModel = false;
+      res.end();
+    }
+    return;
   }
 
   if (req.url.startsWith("/api/huggingface/models") && req.method === "GET") {

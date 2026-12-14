@@ -60,6 +60,7 @@ export function normalizeModel(model) {
     resolution: model?.resolution || "",
     isProjector: Boolean(model?.isProjector),
     metadata: model?.metadata,
+    files: model?.files,
     catalog: model?.catalog,
     capabilities: model?.capabilities,
     visionAvailable: Boolean(model?.visionAvailable),
@@ -369,9 +370,36 @@ export async function benchmarkLlm(model, options = {}) {
 }
 
 export async function listLlmModels() {
+  return (await getTextInventory()).models;
+}
+
+export async function getTextInventory() {
   const res = await fetch("/api/llm/models");
   const data = await readJsonResponse(res, "The local server returned invalid text model data.");
-  return (data.models || []).map(normalizeModel);
+  return { models: (data.models || []).map(normalizeModel), storage: data.storage };
+}
+
+export async function verifyModel(filename, signal, onProgress) {
+  const res = await fetch("/api/llm/verify-model", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ filename }), signal,
+  });
+  if (!res.ok) return readJsonResponse(res, "Could not start file check.");
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  // Network chunks can split a JSON line, so carry the unfinished line forward.
+  let pending = "";
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) throw Error("Check interrupted. Reconnect the drive and retry.");
+    const lines = (pending + value).split("\n");
+    pending = lines.pop();
+    for (const line of lines) {
+      const event = JSON.parse(line);
+      if (event.error) throw Error(event.error);
+      if (event.results) return event.results;
+      onProgress(event);
+    }
+  }
 }
 
 export async function listLlmConversations() {
@@ -399,12 +427,12 @@ export async function deleteLlmConversation(id) {
   return await readJsonResponse(res, "The local server returned an invalid chat delete response.");
 }
 
-export async function searchHuggingFaceModels(query = "", filters = [], page = 1) {
+export async function searchHuggingFaceModels(query = "", filters = [], page = 1, signal) {
   const params = new URLSearchParams();
   if (query.trim()) params.set("query", query.trim());
   if (filters.length > 0) params.set("filters", filters.join(","));
   params.set("page", String(page));
-  const res = await fetch(`/api/huggingface/models?${params.toString()}`);
+  const res = await fetch(`/api/huggingface/models?${params.toString()}`, { signal });
   const data = await readJsonResponse(res, "Hugging Face model search returned invalid data.");
   return {
     models: Array.isArray(data.models) ? data.models : [],

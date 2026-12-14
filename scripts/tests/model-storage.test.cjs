@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
-const { modelStorage } = require("../server/model-storage.cjs");
+const { modelStorage, textStorage } = require("../server/model-storage.cjs");
 const { detectModelKindCached } = require("../server/model-kind.cjs");
 
 function sandbox(t) {
@@ -49,4 +49,14 @@ test("model detection retries a transient file lock on refresh", t => {
   assert.equal(detectModelKindCached(file).detail, "unreadable");
   open.mock.restore();
   assert.equal(detectModelKindCached(file).detail, "gguf");
+});
+
+test("inventory counts local weights and projectors once and reports space on their volume", t => {
+  const dir = sandbox(t);
+  const files = [{ sizeBytes: 100 }, { sizeBytes: 20, isProjector: true },
+    { sizeBytes: 10, missing: true }, { sizeBytes: 300, linkedFrom: "elsewhere" }];
+  const result = textStorage(dir, files);
+  assert.equal(result.usedBytes, 120);
+  assert.ok(Number.isFinite(result.freeBytes) && result.freeBytes >= 0);
+  assert.equal(textStorage(path.join(dir, "missing"), files).freeBytes, null);
 });
