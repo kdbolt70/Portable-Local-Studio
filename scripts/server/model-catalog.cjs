@@ -19,13 +19,15 @@ function loadCatalog(dir) {
     const file = path.join(dir, "..", "models.json");
     if (fs.statSync(file).size > 4 * 1024 * 1024) return new Map();
     const catalog = JSON.parse(fs.readFileSync(file, "utf8"));
-    const entries = new Map(), hashes = new Set();
+    const entries = new Map(), hashes = new Set(), names = new Set();
     if (catalog.version !== 1 || !Array.isArray(catalog.models)) return entries;
     for (const m of catalog.models) {
       if (!m || typeof m.file !== "string" || !digest.test(m.sha256) ||
           typeof m.id !== "string" || typeof m.name !== "string" ||
-          entries.has(m.file) || hashes.has(m.sha256) ||
+          !/^([^\\/:*?"<>|\x00-\x1f]+)\.gguf$/i.test(m.file) ||
+          names.has(m.file.toUpperCase()) || hashes.has(m.sha256) ||
           !["candidate", "testing", "approved", "restricted"].includes(m.status)) return new Map();
+      names.add(m.file.toUpperCase());
       entries.set(m.file, m);
       hashes.add(m.sha256);
     }

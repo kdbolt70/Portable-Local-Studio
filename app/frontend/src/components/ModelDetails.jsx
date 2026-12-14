@@ -93,16 +93,17 @@ export default function ModelDetails({ model, runtime, onClose }) {
       <header>
         <div>
           <h2 id="model-details-title">{modelName(model)}</h2>
-          <p>{[publisher(model), record?.included ? "Included with Pepper" : "Additional model",
+          <p>{[publisher(model), model.packaged || record?.included ? "Included with Pepper" : "Additional model",
             runtime && "Loaded"].filter(Boolean).join(" · ")}</p>
         </div>
         <button type="button" className="icon-btn" onClick={onClose} aria-label="Close model details"><X size={19} /></button>
       </header>
       <div className="model-details-scroll">
+        {model.missing && <p className="model-check-alert">File unavailable. Restore the original file and refresh My models.</p>}
         {record?.description && <p className={record.status === "restricted" ? "model-check-alert" : ""}>
           {record.status === "restricted" && <strong>Restricted · </strong>}{record.description}
         </p>}
-        {!record && files[0].expected && <p className="model-check-alert">This file changed since deployment. Refresh the catalog after checking it.</p>}
+        {!model.missing && !record && files[0].expected && <p className="model-check-alert">File details changed since deployment. Verify integrity before loading.</p>}
         <section>
           <h3>Capabilities</h3>
           <dl className="model-capabilities">

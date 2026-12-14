@@ -13,6 +13,7 @@ const { spawn, spawnSync, execSync, exec, execFile } = require("child_process");
 const { comprehensiveWebSearch } = require("../search/core");
 const { libraryCatalog, searchLibrary } = require("../search/library");
 const { openPdf } = require("../search/collections");
+const { protection, annotateInventory, checkTextFile, publishFile } = require("./model-protection.cjs");
 const { modelFiles, verifyFiles } = require("./model-integrity.cjs");
 const { loadCatalog, describeModel, resolveFeatures } = require("./model-catalog.cjs");
 const { detectModelKindCached } = require("./model-kind.cjs");
@@ -2049,6 +2050,7 @@ function getLlmModels(catalog = loadCatalog(LLM_MODELS)) {
           sizeBytes,
           size: link.missing ? "" : formatBytes(sizeBytes),
           format: "GGUF",
+          sharedFile: stat.nlink > 1,
           ...describeModel(fullPath, stat, catalog),
           detectedKind: detected?.kind || "unknown",
           ...link,
@@ -5250,6 +5252,18 @@ function getModelDownloadUrlIssue(url) {
   return "";
 }
 
+function transferPath(destPath, text) {
+  if (!text) return destPath + ".part";
+  return path.join(path.dirname(destPath), require("node:crypto").randomUUID() + ".part");
+}
+
+function finishTransfer(tempPath, destPath, text) {
+  if (!text) return replaceFileWithRetry(tempPath, destPath);
+  // The catalog can change while a large transfer is in progress.
+  checkTextFile(LLM_MODELS, path.basename(destPath));
+  publishFile(tempPath, destPath);
+}
+
 function startModelDownload(url, overrideFilename = null, targetDir = MODELS, kind = "image", redirectCount = 0) {
   if (downloadState.active && !overrideFilename) {
     console.log("  [download] Already downloading a model");
@@ -5273,8 +5287,10 @@ function startModelDownload(url, overrideFilename = null, targetDir = MODELS, ki
   }
 
   const destPath = path.join(targetDir, filename);
-  const tempPath = `${destPath}.part`;
-  try { fs.unlinkSync(tempPath); } catch (_) {}
+  const tempPath = transferPath(destPath, kind === "text");
+  if (kind !== "text") {
+    try { fs.unlinkSync(tempPath); } catch (_) {}
+  }
   downloadState = {
     active: true,
     filename: filename,
@@ -5309,7 +5325,7 @@ function startModelDownload(url, overrideFilename = null, targetDir = MODELS, ki
     activeDownload = null;
   };
 
-  const fileStream = fs.createWriteStream(tempPath);
+  const fileStream = fs.createWriteStream(tempPath, { flags: kind === "text" ? "wx" : "w" });
   fileStream.on("error", (err) => {
     failDownload(`Could not write ${filename}: ${err.message}`, err);
   });
@@ -5422,7 +5438,7 @@ function startModelDownload(url, overrideFilename = null, targetDir = MODELS, ki
               return;
             }
           }
-          replaceFileWithRetry(tempPath, destPath);
+          finishTransfer(tempPath, destPath, kind === "text");
 
           if (destPath.toLowerCase().endsWith(".zip")) {
             try {
@@ -5936,7 +5952,8 @@ function streamModelUpload(req, filename, targetDir = MODELS, mode = "image") {
     }
 
     const destPath = path.join(targetDir, safeFilename);
-    const tempPath = `${destPath}.part`;
+    if (mode === "text") checkTextFile(targetDir, safeFilename);
+    const tempPath = transferPath(destPath, mode === "text");
     try {
       ensureStorageCapacity(targetDir, req.headers?.["content-length"]);
     } catch (err) {
@@ -5946,7 +5963,9 @@ function streamModelUpload(req, filename, targetDir = MODELS, mode = "image") {
 
     let fileDescriptor;
     try {
-      fileDescriptor = withFileRetrySync(() => fs.openSync(tempPath, "w"));
+      fileDescriptor = withFileRetrySync(() => mode === "text"
+        ? fs.openSync(tempPath, "wx")
+        : fs.openSync(tempPath, "w"));
     } catch (err) {
       reject(new Error(describeStorageError(err, tempPath)));
       return;
@@ -5981,7 +6000,7 @@ function streamModelUpload(req, filename, targetDir = MODELS, mode = "image") {
     out.on("finish", () => {
       try {
         finished = true;
-        replaceFileWithRetry(tempPath, destPath);
+        finishTransfer(tempPath, destPath, mode === "text");
         console.log(`  [api] Imported model file: ${safeFilename}`);
         if (mode === "tts") {
           resolve({ filename: safeFilename, format: "Kokoro ONNX" });
@@ -5993,7 +6012,7 @@ function streamModelUpload(req, filename, targetDir = MODELS, mode = "image") {
         }
       } catch (err) {
         try { fs.unlinkSync(tempPath); } catch (_) {}
-        reject(new Error(describeStorageError(err, destPath)));
+        reject(err.status ? err : new Error(describeStorageError(err, destPath)));
       }
     });
   });
@@ -6166,12 +6185,14 @@ const server = http.createServer(async (req, res) => {
   if (req.url === "/api/llm/models" && req.method === "GET") {
     const catalog = loadCatalog(LLM_MODELS);
     const models = getLlmModels(catalog);
+    const policy = protection(catalog);
+    annotateInventory(models, policy);
     for (const model of models) {
       if (model.isProjector) continue;
       model.visionAvailable = Boolean(resolveFeatures(model, models).projector);
       model.files = modelFiles(model, models, catalog);
     }
-    return json(res, 200, { models, storage: textStorage(LLM_MODELS, models) });
+    return json(res, 200, { models, storage: textStorage(LLM_MODELS, models), catalogWarning: policy.warning });
   }
 
   if (req.url === "/api/llm/verify-model" && req.method === "POST") {
@@ -7247,9 +7268,11 @@ async function getLlmfitRecommendations(useCase = "chat", limit = 10) {
       if (!filename.toLowerCase().endsWith(".gguf")) {
         return json(res, 400, { ok: false, error: "Text model URL must point to a .gguf file." });
       }
+      checkTextFile(LLM_MODELS, filename);
       const projector = body.projectorUrl && body.projectorFilename
         ? { url: String(body.projectorUrl), filename: path.basename(String(body.projectorFilename)) }
         : await resolveHuggingFaceProjector(directUrl, filename);
+      if (downloadState.active) return json(res, 409, { ok: false, error: "Another model download is already active." });
       startModelDownload(directUrl, filename, LLM_MODELS, "text");
       return json(res, 200, {
         ok: true,
@@ -7259,7 +7282,7 @@ async function getLlmfitRecommendations(useCase = "chat", limit = 10) {
         projectorFilename: projector?.filename || "",
       });
     } catch (err) {
-      return json(res, 400, { ok: false, error: err.message || String(err) });
+      return json(res, err.status || 400, { ok: false, error: err.message || String(err) });
     }
   }
 
@@ -7455,24 +7478,28 @@ async function getLlmfitRecommendations(useCase = "chat", limit = 10) {
       return json(res, 200, { ok: true, message: `Imported ${result.filename}`, model: result });
     } catch (err) {
       console.error("  [api] Failed to import text model:", err);
-      return json(res, 500, { ok: false, error: err.message });
+      return json(res, err.status || 500, { ok: false, error: err.message });
     }
   }
 
   if (req.url === "/api/llm/delete-model" && req.method === "POST") {
     const body = await readJsonBody(req, res);
     if (!body) return;
-    const filename = path.basename(String(body.filename || ""));
-    const modelPath = path.join(LLM_MODELS, filename);
-    if (!filename || !pathInside(modelPath, LLM_MODELS)) {
-      return json(res, 400, { ok: false, error: "Invalid filename" });
-    }
-    if (llmSettings.model === filename && llmProc) await killLlm();
     try {
-      fs.unlinkSync(modelPath);
+      const filename = checkTextFile(LLM_MODELS, String(body.filename || ""), true);
+      if (llmSettings.model === filename && llmProc) {
+        const before = fs.lstatSync(path.join(LLM_MODELS, filename), { bigint: true });
+        await killLlm();
+        checkTextFile(LLM_MODELS, filename, true);
+        const after = fs.lstatSync(path.join(LLM_MODELS, filename), { bigint: true });
+        if (before.ino !== after.ino || before.ctimeNs !== after.ctimeNs) {
+          return json(res, 409, { ok: false, error: "Model changed while unloading. Refresh My models." });
+        }
+      }
+      fs.unlinkSync(path.join(LLM_MODELS, filename));
       return json(res, 200, { ok: true });
     } catch (err) {
-      return json(res, err.code === "ENOENT" ? 404 : 500, {
+      return json(res, err.status || (err.code === "ENOENT" ? 404 : 500), {
         ok: false,
         error: err.code === "ENOENT" ? "Text model not found" : err.message,
       });
@@ -7484,11 +7511,17 @@ async function getLlmfitRecommendations(useCase = "chat", limit = 10) {
   if (req.url === "/api/move-model" && req.method === "POST") {
     const body = await readJsonBody(req, res);
     if (!body) return;
-    const filename = path.basename(String(body.filename || ""));
+    let filename = path.basename(String(body.filename || ""));
     const fromDir = modelFolderFor(String(body.from || ""));
     const toDir = modelFolderFor(String(body.to || ""));
     if (!filename || !fromDir || !toDir || fromDir === toDir) {
       return json(res, 400, { ok: false, error: "Choose a model and where to move it." });
+    }
+    try {
+      if (fromDir === LLM_MODELS) filename = checkTextFile(LLM_MODELS, filename, true);
+      if (toDir === LLM_MODELS) checkTextFile(LLM_MODELS, filename);
+    } catch (err) {
+      return json(res, err.status || 500, { ok: false, error: err.message });
     }
     const loaded = (body.from === "image" && currentSettings.model === filename && backendProc)
       || (body.from === "text" && llmSettings.model === filename && llmProc)
@@ -7504,12 +7537,13 @@ async function getLlmfitRecommendations(useCase = "chat", limit = 10) {
     }
     try {
       fs.mkdirSync(toDir, { recursive: true });
-      fs.renameSync(fromPath, toPath);
+      if (fromDir === LLM_MODELS || toDir === LLM_MODELS) publishFile(fromPath, toPath);
+      else fs.renameSync(fromPath, toPath);
       cachedBackendOptions = null;
       console.log(`  [api] Moved model ${filename} from ${body.from} to ${body.to}`);
       return json(res, 200, { ok: true, filename });
     } catch (err) {
-      return json(res, 500, { ok: false, error: `Couldn't move the model: ${err.message}` });
+      return json(res, err.status || 500, { ok: false, error: `Couldn't move the model: ${err.message}` });
     }
   }
 
@@ -7590,6 +7624,10 @@ async function getLlmfitRecommendations(useCase = "chat", limit = 10) {
     }
     if (pathInside(source, chosen.dir)) {
       return json(res, 400, { ok: false, error: "That file is already in the app's models folder." });
+    }
+    if (chosen.dir === LLM_MODELS) {
+      try { checkTextFile(LLM_MODELS, filename); }
+      catch (err) { return json(res, err.status || 500, { ok: false, error: err.message }); }
     }
     const dest = path.join(chosen.dir, filename);
     if (fs.existsSync(dest) || describeLinkedModel(dest).linkedFrom) {

@@ -2,7 +2,7 @@ import ModelDetails from "./ModelDetails";
 import { inventoryGroups, modelBadges, modelName, publisher } from "../services/chatModels";
 import { enabledScreen, features } from "../features";
 import React, { memo, useState, useEffect, useCallback } from "react";
-import { FolderOpen, DownloadCloud, Loader2, Trash2, Square, AlertTriangle, Search, RefreshCw, X, Link, Link2, HardDrive, Copy, Plus, MoreHorizontal, ExternalLink, Check } from "lucide-react";
+import { Lock, FolderOpen, DownloadCloud, Loader2, Trash2, Square, AlertTriangle, Search, RefreshCw, X, Link, Link2, HardDrive, Copy, Plus, MoreHorizontal, ExternalLink, Check } from "lucide-react";
 import "../styles/models.css";
 import { 
   listLocalModels, 
@@ -421,6 +421,7 @@ function ModelManager({
   const [ttsRunning, setTtsRunning] = useState(false);
   const [discover, setDiscover] = useState(false);
   const [storage, setStorage] = useState(null);
+  const [catalogWarning, setCatalogWarning] = useState("");
   const [inventoryError, setInventoryError] = useState("");
   // Never pass the private inventory query into online search.
   const [localSearch, setLocalSearch] = useState("");
@@ -644,6 +645,7 @@ function ModelManager({
       } else if (activeModelType === "text") {
         const inventory = await getTextInventory();
         setStorage(inventory.storage);
+        setCatalogWarning(inventory.catalogWarning || "");
         setLocalModels(inventory.models);
       } else if (activeModelType === "speech") {
         const list = await listSpeechModels();
@@ -734,10 +736,21 @@ function ModelManager({
     }
   };
 
+  function nameConflict(filename) {
+    if (activeModelType !== "text" || !filename) return false;
+    const existing = normalizedLocalModels.find(m => m.filename.toUpperCase() === filename.toUpperCase());
+    if (!existing) return false;
+    showAlert({ title: "Filename in use", message: existing.packaged || existing.catalog?.included
+      ? filename + " is reserved for a model included with Pepper."
+      : filename + " already exists. Choose a different filename or remove the existing model first." });
+    return true;
+  }
+
   const downloadByUrl = async (url, expectedFilename, companion = null, options = {}) => {
     if (downloadingModelId) return;
 
-    if (!options.skipExistingConfirm && allModelNames.includes(expectedFilename)) {
+    if (nameConflict(expectedFilename)) return;
+    if (activeModelType !== "text" && !options.skipExistingConfirm && allModelNames.includes(expectedFilename)) {
       if (!(await showConfirm({
         title: "Overwrite Model?",
         message: `"${expectedFilename}" is already downloaded. Do you want to download and overwrite it?`,
@@ -1354,10 +1367,14 @@ function ModelManager({
   };
 
   const handleDeleteModel = async (filename) => {
+    const model = getLocalModelInfo(filename);
+    const linked = model?.linkedFrom || model?.sharedFile;
+    const space = model?.sizeBytes ? " This frees about " + formatBytes(model.sizeBytes) + "." : "";
     if (await showConfirm({
-      title: "Delete Model?",
-      message: `Delete "${filename}" from your drive?`,
-      confirmLabel: "Delete",
+      title: linked ? "Remove link?" : "Delete model?",
+      message: linked ? "Remove the link to " + filename + "? The original file will be kept."
+        : "Delete " + filename + " from your drive?" + space,
+      confirmLabel: linked ? "Remove link" : "Delete",
       danger: true,
     })) {
       try {
@@ -1391,6 +1408,7 @@ function ModelManager({
   };
 
   const executeImport = async (sourcePath, displayName) => {
+    if (nameConflict(sourcePath?.name || displayName)) return;
     const controller = new AbortController();
     setImportAbortController(controller);
     setImportProgress(0);
@@ -1947,6 +1965,7 @@ function ModelManager({
             </section>
           )}
 
+          {activeModelType === "text" && catalogWarning && <p role="alert" className="models-warning">{catalogWarning}</p>}
           {inventoryError && <p role="alert" className="models-warning">{inventoryError}</p>}
           {!online && <>
           {activeModelType === "text" && !isLoadingModels && !inventoryError && (
@@ -1982,7 +2001,9 @@ function ModelManager({
             </div>
           ) : groups.map(({ label, items }) => items.length > 0 && (
             <section key={label} className="inventory-group" aria-label={label}>
-            <h2 className="page-section-label models-section-label">{label} <span className="models-count">{items.length}</span></h2>
+            <h2 className="page-section-label models-section-label">{label} {label === "Included with Pepper" && (
+              <span title="Pepper protects included files from deletion, moves and replacement."><Lock size={14} aria-label="Protected files" /></span>
+            )} <span className="models-count">{items.length}</span></h2>
             <ul className="row-list">
               {items.map((model) => {
                 const filename = model.filename;
@@ -2001,6 +2022,7 @@ function ModelManager({
                   !text && localDetailLabel(model),
                   isActive && activeBackendLabel ? `Running on ${activeBackendLabel}` : null,
                 ].filter(Boolean).join(" · ");
+                const protectedFile = text && (model.packaged || model.catalog?.included || catalogWarning);
                 const menuOpen = rowMenu === filename;
                 // A file whose header says it belongs under another type (a text GGUF on the Image tab)
                 const belongsIn = ["image", "text", "speech"].includes(model.detectedKind) && model.detectedKind !== activeModelType
@@ -2019,6 +2041,7 @@ function ModelManager({
                           {isActive && <span className="models-loaded-tag">Loaded</span>}
                           {model.catalog?.status === "restricted" && <span className="inventory-restricted">Restricted</span>}
                         </div>
+                        {model.changed && !model.missing && <p className="inventory-restricted">File details changed. Verify integrity before loading.</p>}
                         {text && model.catalog?.description && <p className="inventory-description">{model.catalog.description}</p>}
                         <div className="inventory-facts">
                           {text && modelBadges(model).map(badge => <span key={badge} className="inventory-badge">{badge}</span>)}
@@ -2028,7 +2051,7 @@ function ModelManager({
                           <div className="models-misplaced" role="note">
                             <AlertTriangle size={13} aria-hidden="true" />
                             <span>This is {/^[aeiou]/i.test(belongsIn) ? "an" : "a"} {belongsIn} model, so it won't work here.</span>
-                            {enabledScreen(belongsIn) && <button
+                            {!protectedFile && enabledScreen(belongsIn) && <button
                               type="button"
                               className="models-link-btn models-misplaced-btn"
                               onClick={() => handleMoveModel(filename, belongsIn)}
@@ -2060,7 +2083,7 @@ function ModelManager({
                             <span>{isLoadingThis ? "Loading" : "Load"}</span>
                           </button>
                         )}
-                        {!model.catalog?.included && <div className="models-row-menu">
+                        {!protectedFile && <div className="models-row-menu">
                           <button
                             type="button"
                             className="icon-btn"
@@ -2086,7 +2109,7 @@ function ModelManager({
                                 title={isActive ? "Unload it first" : undefined}
                               >
                                 <Trash2 size={15} aria-hidden="true" />
-                                <span>{model.linkedFrom ? "Remove from app (keeps the file)" : "Delete from drive"}</span>
+                                <span>{model.linkedFrom || model.sharedFile ? "Remove from app (keeps the file)" : "Delete from drive"}</span>
                               </button>
                             </div>
                           )}

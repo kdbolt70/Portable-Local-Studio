@@ -1,5 +1,5 @@
 export function modelName(model) {
-  return model?.catalog?.name || model?.metadata?.name || model?.filename?.replace(/\.gguf$/i, "") || "Select model";
+  return model?.catalog?.name || model?.packageName || model?.metadata?.name || model?.filename?.replace(/\.gguf$/i, "") || "Select model";
 }
 
 export function modelBadges(model) {
@@ -28,7 +28,7 @@ export function inventoryGroups(models, search) {
     const fields = [modelName(model), publisher(model), model.filename, model.catalog?.description,
       model.catalog?.status, model.metadata?.quantization, ...modelBadges(model)];
     if (query && !fields.some(field => String(field || "").toLowerCase().includes(query))) continue;
-    (model.catalog?.included === true ? included : extra).push(model);
+    (model.packaged || model.catalog?.included === true ? included : extra).push(model);
   }
   return [{ label: "Included with Pepper", items: included }, { label: "My additional models", items: extra }];
 }

@@ -61,6 +61,10 @@ export function normalizeModel(model) {
     isProjector: Boolean(model?.isProjector),
     metadata: model?.metadata,
     files: model?.files,
+    packaged: model?.packaged,
+    packageName: model?.packageName,
+    changed: model?.changed,
+    sharedFile: model?.sharedFile,
     catalog: model?.catalog,
     capabilities: model?.capabilities,
     visionAvailable: Boolean(model?.visionAvailable),
@@ -370,13 +374,13 @@ export async function benchmarkLlm(model, options = {}) {
 }
 
 export async function listLlmModels() {
-  return (await getTextInventory()).models;
+  return (await getTextInventory()).models.filter(model => !model.missing || !model.packaged);
 }
 
 export async function getTextInventory() {
   const res = await fetch("/api/llm/models");
   const data = await readJsonResponse(res, "The local server returned invalid text model data.");
-  return { models: (data.models || []).map(normalizeModel), storage: data.storage };
+  return { models: (data.models || []).map(normalizeModel), storage: data.storage, catalogWarning: data.catalogWarning };
 }
 
 export async function verifyModel(filename, signal, onProgress) {

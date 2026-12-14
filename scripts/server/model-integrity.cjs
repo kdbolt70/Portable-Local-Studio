@@ -6,7 +6,7 @@ const { resolveFeatures } = require("./model-catalog.cjs");
 // The verification reference survives a timestamp change. It must never be
 // used to restore capabilities or silently substitute a different projector.
 function modelFiles(model, models, catalog) {
-  const reference = catalog.get(model.filename);
+  const reference = [...catalog.values()].find(item => item.file.toUpperCase() === model.filename.toUpperCase());
   function fileInfo(file, name, expected) {
     return {
       filename: name,
@@ -20,8 +20,8 @@ function modelFiles(model, models, catalog) {
   const hash = reference?.companions?.visionProjector;
   if (hash) {
     const companion = [...catalog.values()].find(item => item.sha256 === hash);
-    const installed = models.find(item => item.filename === companion?.file);
-    files.push(fileInfo(installed, companion?.file || null, hash));
+    const installed = models.find(item => item.filename.toUpperCase() === companion?.file.toUpperCase());
+    files.push(fileInfo(installed, installed?.filename || companion?.file || null, hash));
   } else {
     const { projector } = resolveFeatures(model, models);
     if (projector) files.push(fileInfo(projector, projector.filename, projector.catalog?.sha256));
