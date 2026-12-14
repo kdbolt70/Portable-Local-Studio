@@ -1,0 +1,140 @@
+const fs = require("node:fs/promises");
+const path = require("node:path");
+const { createHash } = require("node:crypto");
+
+async function soma(command, args = [], options = {}) {
+  try {
+    const response = await fetch("http://127.0.0.1:15422/api/run", {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(command === "project.list" ? 5000 : 90000),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ command, args, options }),
+    });
+    if (!response.ok) throw new Error();
+    const result = await response.json();
+    if (!result.success) throw new Error();
+    return result.data;
+  } catch {
+    throw new Error("Document search unavailable. Check that SOMA is running and refresh Library.");
+  }
+}
+
+async function verifiedFile(root, relative, digest) {
+  const file = path.join(root, relative);
+  if (await fs.realpath(file) !== file || !(await fs.stat(file)).isFile()) throw new Error("Invalid file.");
+  const bytes = await fs.readFile(file);
+  if (createHash("sha256").update(bytes).digest("hex") !== digest.toLowerCase()) throw new Error("File changed.");
+  return bytes;
+}
+
+// Only local, explicitly approved manifests may describe a project. Never accept a client path.
+async function readCollection(project, digest) {
+  const id = project.name;
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) || !path.isAbsolute(project.root) ||
+      /^[\\/]{2}/.test(project.root)) throw new Error("Invalid project.");
+  const root = path.dirname(path.normalize(project.root));
+  if (path.basename(root) !== id || path.basename(project.root) !== "documents" ||
+      await fs.realpath(root) !== root) throw new Error("Unexpected project root.");
+  const manifest = JSON.parse(await verifiedFile(root, "collection.json", digest));
+  if (manifest.id !== id || manifest.schemaVersion !== 1 || manifest.type !== "curated" ||
+      !manifest.name || !manifest.documents.length) throw new Error("Invalid manifest.");
+  const files = new Map();
+  for (const role of ["documents", "resources"]) {
+    for (const record of manifest[role]) {
+      if (!record.path.startsWith(role + "/") || !/^(documents|resources)\/[\w .-]+\.pdf$/i.test(record.path)
+          || files.has(record.path)) throw new Error("Invalid PDF path.");
+      const url = "/api/library/pdf/" + id + "/" + record.sha256.toLowerCase() + ".pdf";
+      files.set(record.path, { ...record, url, role });
+    }
+  }
+  return { root, manifest, files };
+}
+
+async function collections(ids) {
+  const config = process.env.PEPPER_COLLECTION_HASHES ||
+    path.resolve(__dirname, "../../../Data/collection-hashes.json");
+  let trusted;
+  try {
+    trusted = JSON.parse(await fs.readFile(config, "utf8"));
+  } catch {
+    throw new Error("No verified document inventory. Check the Pepper launcher.");
+  }
+  const { projects } = await soma("project.list");
+  const entries = [];
+  const warnings = [];
+  for (const [id, digest] of Object.entries(trusted)) {
+    if (ids && !ids.includes(id)) continue;
+    const matching = projects.filter(project => project.name === id);
+    try {
+      if (matching.length !== 1) throw new Error();
+      entries.push(await readCollection(matching[0], digest));
+    } catch {
+      warnings.push("Unavailable or changed collection: " + id);
+    }
+  }
+  if (ids && entries.length !== ids.length) throw new Error("Selected collection unavailable. Refresh Library.");
+  return { entries, warnings };
+}
+
+async function listCollections() {
+  const { entries, warnings } = await collections();
+  const libraries = [];
+  for (const { root, manifest: m, files } of entries) {
+    try {
+      for (const file of files.values()) await verifiedFile(root, file.path, file.sha256);
+      libraries.push({
+        id: "soma:" + m.id, title: m.name, provider: "soma", searchable: true,
+        description: m.description, topics: m.topics, questions: m.exampleQuestions,
+        region: m.region, language: m.language,
+        files: [...files.values()].map(({ title, publisher, url, role }) => ({ title, publisher, url, role })),
+      });
+    } catch {
+      warnings.push("Missing or changed PDF in " + m.name + ".");
+    }
+  }
+  return { libraries, warnings };
+}
+
+async function openPdf(url) {
+  const match = /^\/api\/library\/pdf\/([a-z0-9-]+)\/([a-f0-9]{64})\.pdf$/.exec(url);
+  if (!match) throw new Error("Invalid PDF link.");
+  const { entries: [collection] } = await collections([match[1]]);
+  const file = [...collection.files.values()].find(f => f.url === url);
+  return verifiedFile(collection.root, file.path, file.sha256);
+}
+
+async function searchCollections(query, ids) {
+  const { entries } = await collections(ids);
+  const passages = [];
+  // Give every selected project a chance, even if another dominates the ranking.
+  for (const { root, manifest, files } of entries) {
+    const id = manifest.id;
+    const { results } = await soma("search.vector", [query], {
+      project: [id], limit: ids.length > 2 ? 1 : 2, format: "json", full: true,
+    });
+    for (const hit of results) {
+      const prefix = "soma://" + id + "/";
+      const file = hit.virtualPath.startsWith(prefix) && files.get("documents/" + hit.virtualPath.slice(prefix.length));
+      if (!file || hit.context !== manifest.retrievalContext) throw new Error("Unexpected collection result. Check the SOMA index.");
+      try {
+        await verifiedFile(root, file.path, file.sha256);
+      } catch {
+        throw new Error("A source PDF changed or is missing. Check " + manifest.name + ".");
+      }
+      // A line is a location in extracted text, never a PDF page number.
+      const lines = hit.body.split("\n");
+      const line = hit.line - 1;
+      if (!Number.isInteger(line) || line < 0 || line >= lines.length) continue;
+      const before = lines.slice(Math.max(0, line - 6), line).join("\n").slice(-350);
+      const after = lines.slice(line, line + 15).join("\n").slice(0, 900);
+      passages.push({
+        heading: "Collection: " + manifest.name + "\nDocument: " + file.title + "\nPublisher: " + file.publisher,
+        source: { provider: "soma", library: "soma:" + id, url: file.url,
+          title: file.title + " — " + file.publisher + " · " + manifest.name },
+        excerpt: (before + "\n" + after).trim(),
+      });
+    }
+  }
+  return passages;
+}
+
+module.exports = { listCollections, searchCollections, openPdf };

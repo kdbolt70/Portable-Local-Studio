@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { Library, RefreshCw, X } from "lucide-react";
 
-export default function LibraryPicker({ selected, onChange, onClose }) {
+export default function LibraryPicker({ selected, onChange, onClose, onQuestion }) {
   const [books, setBooks] = useState([]);
+  const [warnings, setWarnings] = useState([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [revision, setRevision] = useState(0);
@@ -16,6 +17,7 @@ export default function LibraryPicker({ selected, onChange, onClose }) {
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || "Could not load the library.");
         setBooks(data.libraries);
+        setWarnings(data.warnings || []);
       })
       .catch(err => {
         if (!controller.signal.aborted) setError(err.message);
@@ -29,6 +31,11 @@ export default function LibraryPicker({ selected, onChange, onClose }) {
   // Select all must exclude archives that can be browsed but lack a full-text index.
   const available = books.filter(book => book.searchable).map(book => book.id);
   const missing = selected.some(id => !available.includes(id));
+  const websites = books.filter(book => book.provider !== "soma");
+  const groups = [
+    ["Document collections", books.filter(book => book.provider === "soma")],
+    ["Offline websites", websites],
+  ];
   return (
     <section className="library-panel" aria-label="Offline library" onKeyDown={e => {
       if (e.key === "Escape") onClose();
@@ -43,22 +50,48 @@ export default function LibraryPicker({ selected, onChange, onClose }) {
       </div>
       {loading ? <span role="status">Looking for collections…</span> : error ? <span role="alert">{error}</span> : (
         <>
-          {!books.length && <span>No collections found. Add an archive and refresh.</span>}
+          {!books.length && !warnings.length && <span>No collections found. Check the drive and refresh.</span>}
           {missing && <span role="alert">A selected collection is unavailable. Clear the selection and choose again.</span>}
           <div className="library-options">
-            {books.map(book => (
-              <label key={book.id} title={book.id}>
-                <input type="checkbox" disabled={!book.searchable} checked={selected.includes(book.id)}
-                  onChange={e => onChange(e.target.checked
-                    ? [...selected, book.id] : selected.filter(id => id !== book.id))} />
-                {book.title}{!book.searchable && " (browse only)"}
-              </label>
+            {warnings.map(warning => <div key={warning} role="status">{warning}</div>)}
+            {groups.map(([name, items]) => items.length > 0 && (
+              <div key={name} className="library-group">
+                <strong>{name}</strong>
+                {items.map(book => (
+                  <div key={book.id} className="library-entry">
+                    <label>
+                      <input type="checkbox" disabled={!book.searchable} checked={selected.includes(book.id)}
+                        onChange={e => onChange(e.target.checked
+                          ? [...selected, book.id] : selected.filter(id => id !== book.id))} />
+                      {book.title}{!book.searchable && " (browse only)"}
+                    </label>
+                    {book.files && <details>
+                      <summary>{book.files.filter(f => f.role === "documents").length} searchable PDFs · {book.region} · {book.language.toUpperCase()} · Explore</summary>
+                      <p>{book.description}</p>
+                      <strong>Try a question</strong>
+                      {book.questions.map(question => (
+                        <button type="button" key={question} onClick={() => {
+                          if (!selected.includes(book.id)) onChange([...selected, book.id]);
+                          onQuestion(question);
+                          onClose();
+                        }}>{question}</button>
+                      ))}
+                      <strong>Originals</strong>
+                      {book.files.map(file => (
+                        <a key={file.url} href={file.url} target="_blank" rel="noreferrer">
+                          {file.title} · {file.publisher}{file.role === "resources" && " (view only)"} ↗
+                        </a>
+                      ))}
+                    </details>}
+                  </div>
+                ))}
+              </div>
             ))}
           </div>
         </>
       )}
       <div className="library-actions">
-        <a href="http://127.0.0.1:15421/" target="_blank" rel="noreferrer">Browse library ↗</a>
+        {websites.length > 0 && <a href="http://127.0.0.1:15421/" target="_blank" rel="noreferrer">Browse websites ↗</a>}
         <button type="button" disabled={loading || !!error || !available.length} onClick={() => onChange(available)}>Select all</button>
         <button type="button" disabled={!selected.length} onClick={() => onChange([])}>Clear</button>
       </div>

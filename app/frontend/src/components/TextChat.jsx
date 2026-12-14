@@ -951,6 +951,10 @@ function TextChat({
       <div className="chat-composer-inner">
         {showLibrary && (
           <LibraryPicker selected={libraryIds} onClose={() => setShowLibrary(false)}
+            onQuestion={question => {
+              setInput(draft => draft.trim() ? draft + "\n" + question : question);
+              textareaRef.current?.focus();
+            }}
             onChange={ids => {
               setLibraryIds(ids);
               if (ids.length) setUseWebSearch(false);
@@ -1222,14 +1226,14 @@ function TextChat({
                                 })}
                               </div>
                             ) : (
-                              <MarkdownRenderer content={displayContent} />
+                              <MarkdownRenderer content={displayContent} sources={message.webSources} />
                             )}
                           </div>
                         )}
                         {message.role === "assistant" && Array.isArray(message.webSources) && message.webSources.length > 0 && (
                           <div className="chat-sources">
                             <div className="chat-sources-title">
-                              {message.webSources[0]?.provider === "kiwix" ? <Library size={13} /> : <Globe2 size={13} />}
+                              {["kiwix", "soma"].includes(message.webSources[0]?.provider) ? <Library size={13} /> : <Globe2 size={13} />}
                               <span>Sources</span>
                             </div>
                             {message.webSources.map((source, sourceIndex) => (
@@ -1301,7 +1305,7 @@ function MathFormula({ tex, display = false }) {
 // after the closing one, so prices like "$5 and $10" stay plain text).
 const INLINE_MATH = String.raw`\\\(.+?\\\)|\$(?:[^\s$]|[^\s$][^$\n]*?[^\s$])\$(?!\d)`;
 
-function parseInlineMarkdown(text) {
+function renderInline(text, sources) {
   const regex = new RegExp(`(${INLINE_MATH}|\\*\\*.*?\\*\\*|\`.*?\`|\\*.*?\\*|\\[.*?\\]\\(.*?\\))`, "g");
   const parts = text.split(regex);
 
@@ -1331,11 +1335,18 @@ function parseInlineMarkdown(text) {
         );
       }
     }
-    return part;
+    if (!sources?.length) return part;
+    return part.split(/(\[\d+\])/g).map((token, i) => {
+      const source = i % 2 && sources.find(s => s.index === Number(token.slice(1, -1)));
+      if (!source || !["kiwix", "soma"].includes(source.provider)) return token;
+      return <a key={i} className="markdown-link" href={source.url} title={source.title}
+        target="_blank" rel="noreferrer">{token}</a>;
+    });
   });
 }
 
-export function MarkdownRenderer({ content }) {
+export function MarkdownRenderer({ content, sources }) {
+  const parseInlineMarkdown = text => renderInline(text, sources);
   if (typeof content !== 'string') return null;
 
   const parts = content.split(/(```[\s\S]*?```|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\])/g);

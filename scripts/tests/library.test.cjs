@@ -53,6 +53,12 @@ test("multiple selections use repeated filters and fail clearly without article 
   assert.equal(calls.length, 2);
 });
 
+test("citation instructions do not replace the website search topic", async t => {
+  const calls = fixture(t, item("/content/coffee/questions/23/water", "Water"));
+  await searchLibrary("What titles discuss water in the library? Cite one document and one Coffee Q&A article.", ["coffee"]);
+  assert.equal(calls[1].searchParams.get("pattern"), "water");
+});
+
 test("empty, stale and unindexed selections cannot broaden the search", async t => {
   const calls = fixture(t);
   await assert.rejects(searchLibrary("water", []), /Select/);

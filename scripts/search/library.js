@@ -1,4 +1,5 @@
 const { decodeHtml } = require("./content");
+const { listCollections, searchCollections } = require("./collections");
 
 // Kiwix is a separate, local-only source. Never pass its links to the web fetcher.
 const origin = "http://127.0.0.1:15421";
@@ -47,6 +48,9 @@ const filler = new Set("a an the what which who when why where how is are was we
 
 function termsOf(query) {
   const words = query.toLowerCase()
+    // Trailing citation requests otherwise dominate the keyword retry.
+    .replace(/[.?!]\s+(?:please\s+)?cite\b[^.?!]*[.?!]?\s*$/, " ")
+    .replace(/^(?:what|which) (?:titles|articles|documents|sources) (?:discuss|mention|cover)\b|\bin the (?:offline )?library\b/g, " ")
     .replace(/\b(?:in|using) (?:one|two|three|a|\d+) (?:short )?(?:sentences?|paragraphs?|words?|bullet points?)\b/g, " ")
     .match(/[\p{L}\p{N}]+/gu) || [];
   return [...new Set(words.filter(word => !filler.has(word)))].slice(0, 10);
@@ -83,8 +87,7 @@ function passage(html, terms, isQA) {
   return paragraphs.sort((a, b) => score(b) - score(a)).slice(0, 2).join("\n").slice(0, 850);
 }
 
-async function searchLibrary(query, ids) {
-  if (!Array.isArray(ids) || !ids.length) throw new Error("Select at least one library.");
+async function searchWebsites(query, ids) {
   const terms = termsOf(query.split("[Attached File:")[0].slice(0, 500));
   if (!terms.length) throw new Error("Enter a topic to search in the selected libraries.");
   const catalog = await listLibraries();
@@ -103,13 +106,45 @@ async function searchLibrary(query, ids) {
   const pages = results.filter(r => r.status === "fulfilled" && r.value.excerpt).slice(0, 2).map(r => r.value);
   if (!pages.length) {
     if (results.length && results.every(r => r.status === "rejected")) throw results[0].reason;
-    throw new Error("No usable passages found in the selected libraries. Try fewer keywords or another collection.");
+    return [];
   }
-  const sources = pages.map(({ book, path, title }, i) => ({
-    index: i + 1, title: title + " — " + book.title, url: origin + path, provider: "kiwix", library: book.id,
+  return pages.map(({ book, path, title, excerpt }) => ({
+    source: { title: title + " — " + book.title, url: origin + path, provider: "kiwix", library: book.id },
+    excerpt,
   }));
-  const context = pages.map((page, i) => "[" + (i + 1) + "] " + sources[i].title + "\n" + page.excerpt).join("\n\n");
+}
+
+async function libraryCatalog() {
+  const [sites, docs] = await Promise.allSettled([listLibraries(), listCollections()]);
+  const warnings = [];
+  const libraries = [];
+  if (docs.status === "fulfilled") {
+    libraries.push(...docs.value.libraries);
+    warnings.push(...docs.value.warnings);
+  } else warnings.push(docs.reason.message);
+  if (sites.status === "fulfilled") libraries.push(...sites.value);
+  else warnings.push(sites.reason.message);
+  return { libraries, warnings };
+}
+
+async function searchLibrary(query, ids) {
+  if (!Array.isArray(ids) || !ids.length) throw new Error("Select at least one library.");
+  if (ids.some(id => typeof id !== "string")) throw new Error("Invalid library selection.");
+  const unique = [...new Set(ids)];
+  const projects = unique.filter(id => id.startsWith("soma:")).map(id => id.slice(5));
+  const sites = unique.filter(id => !id.startsWith("soma:"));
+  const question = query.split("[Attached File:")[0].trim().slice(0, 500);
+  if (!question) throw new Error("Enter a topic to search.");
+  const [documents, websites] = await Promise.all([
+    projects.length ? searchCollections(question, projects) : [],
+    sites.length ? searchWebsites(question, sites) : [],
+  ]);
+  const passages = [...documents, ...websites];
+  if (!passages.length) throw new Error("No usable passages found in the selected libraries. Try fewer keywords or another collection.");
+  const sources = passages.map(({ source }, i) => ({ ...source, index: i + 1 }));
+  const context = passages.map(({ heading, excerpt }, i) =>
+    "[" + (i + 1) + "] " + (heading || sources[i].title) + "\n" + excerpt).join("\n\n");
   return { sources, context };
 }
 
-module.exports = { listLibraries, searchLibrary };
+module.exports = { listLibraries, libraryCatalog, searchLibrary };
