@@ -3050,6 +3050,7 @@ async function getHealth() {
       models: fs.existsSync(TTS_MODELS) ? readdirVisible(TTS_MODELS).filter((file) => file.toLowerCase().endsWith(".json")).length : 0,
       outputs: fs.existsSync(TTS_OUTPUTS) ? readdirVisible(TTS_OUTPUTS).filter((file) => file.toLowerCase().endsWith(".json")).length : 0,
       runtimeInstalled: getTtsRuntimeStatus().installed,
+      // The voice cache now lives inside TTS_MODELS and is counted recursively.
       totalBytes: getPathSize(TTS_MODELS) + getPathSize(TTS_OUTPUTS),
       totalSize: formatBytes(getPathSize(TTS_MODELS) + getPathSize(TTS_OUTPUTS)),
     },
@@ -4468,6 +4469,7 @@ async function startLlmWithBackend(settings = {}, backend) {
     backendBinary: path.basename(backend.path),
     loadProfile: loadProfile.name || "requested",
     enableThinking: effectiveEnableThinking,
+    // Picker hint only. A filename match does not verify chat template support.
     supportsThinking: /deepseek|qwen3|gemma-4|gemma4|think|r1|e2b|reasoning/i.test(filename),
     // New performance settings
     flashAttn: effectiveFlashAttn,
