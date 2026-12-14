@@ -27,7 +27,7 @@ function TopStatusBar({
     ]);
     setLoaded({
       image: image?.ready ? cleanModelName(image.settings?.model) || "Image model" : null,
-      text: text?.ready ? cleanModelName(text.settings?.model) || "Chat model" : null,
+      text: text?.ready ? text.settings?.displayName || cleanModelName(text.settings?.model) || "Chat model" : null,
     });
   }, []);
 

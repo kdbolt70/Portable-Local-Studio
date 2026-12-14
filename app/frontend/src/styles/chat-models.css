@@ -1,0 +1,77 @@
+/* Keep chat choices independent of the compact menus for other model types. */
+.chat-model-panel {
+  position: fixed;
+  transition: none !important;
+  overflow: hidden;
+  inset: auto;
+  margin: 0;
+  padding: 0;
+  width: min(390px, calc(100vw - 20px));
+  box-sizing: border-box;
+  border: 1px solid var(--border-color);
+  border-radius: 18px;
+  background: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface);
+  box-shadow: 0 12px 36px rgb(0 0 0 / 18%);
+  font-size: .88rem;
+  text-align: left;
+}
+
+.chat-model-panel::backdrop { background: transparent; }
+.chat-model-panel[open] {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 32px);
+}
+
+.chat-model-panel header,
+.chat-model-panel footer,
+.chat-model-choice-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.chat-model-panel header { padding: 6px 10px 4px 16px; }
+.chat-model-panel footer {
+  padding: 6px 8px;
+  border-top: 1px solid var(--border-color);
+}
+
+.chat-model-panel button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  border-radius: 10px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.chat-model-panel button:focus-visible { outline: 2px solid var(--md-sys-color-primary); outline-offset: -2px; }
+.chat-model-panel button:hover { background: var(--sidebar-hover, var(--md-sys-color-primary-container)); }
+.chat-model-panel button:disabled { opacity: .65; cursor: default; }
+.chat-model-choices { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 6px 6px; }
+.chat-model-choices p { padding: 0 10px; }
+.chat-model-choices button {
+  width: 100%;
+  flex-direction: column;
+  align-items: stretch;
+  text-align: left;
+  padding: 10px;
+  gap: 3px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.chat-model-choices button[aria-pressed="true"] { background: var(--sidebar-active, var(--md-sys-color-primary-container)); }
+.chat-model-choice-title strong { flex: 1; }
+.chat-model-choices button > span + span, .chat-model-choices small {
+  font-size: .8rem;
+  color: var(--md-sys-color-on-surface-variant);
+}
+.chat-model-warning { color: var(--md-sys-color-error); font-size: .78rem; font-weight: 600; }

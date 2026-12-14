@@ -12,9 +12,7 @@ const IMAGE_ARCHITECTURES = new Set([
   "sd1", "sd2", "sdxl", "sd3", "flux", "aura", "hyvid", "ltxv", "wan", "lumina2", "hidream", "cosmos", "chroma", "qwen_image",
 ]);
 
-const GGUF_TYPE_SIZES = { 0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8 };
-const GGUF_STRING = 8;
-const GGUF_ARRAY = 9;
+const { readGguf } = require("./gguf.cjs");
 const HEADER_READ_BYTES = 4 * 1024 * 1024;
 
 function readStart(filePath, length) {
@@ -26,49 +24,6 @@ function readStart(filePath, length) {
   } finally {
     fs.closeSync(fd);
   }
-}
-
-// Walks the GGUF key/value metadata until it finds general.architecture (normally one of the first keys)
-function readGgufArchitecture(buffer) {
-  if (buffer.length < 24 || buffer.toString("latin1", 0, 4) !== "GGUF") return null;
-  let offset = 16; // magic, version, tensor count
-  const kvCount = Number(buffer.readBigUInt64LE(offset));
-  offset += 8;
-  const readString = () => {
-    const length = Number(buffer.readBigUInt64LE(offset));
-    offset += 8;
-    const value = buffer.toString("utf8", offset, offset + length);
-    offset += length;
-    return value;
-  };
-  const skipValue = (type) => {
-    if (type === GGUF_STRING) {
-      offset += 8 + Number(buffer.readBigUInt64LE(offset));
-    } else if (type === GGUF_ARRAY) {
-      const itemType = buffer.readUInt32LE(offset);
-      const count = Number(buffer.readBigUInt64LE(offset + 4));
-      offset += 12;
-      if (itemType === GGUF_STRING) {
-        for (let i = 0; i < count; i += 1) offset += 8 + Number(buffer.readBigUInt64LE(offset));
-      } else {
-        offset += count * (GGUF_TYPE_SIZES[itemType] || 0);
-      }
-    } else {
-      offset += GGUF_TYPE_SIZES[type] || 0;
-    }
-  };
-  try {
-    for (let i = 0; i < kvCount; i += 1) {
-      const key = readString();
-      const type = buffer.readUInt32LE(offset);
-      offset += 4;
-      if (key === "general.architecture" && type === GGUF_STRING) return readString();
-      skipValue(type);
-    }
-  } catch (_) {
-    // Ran past the bytes read (a huge vocabulary came first); the caller treats this as unknown
-  }
-  return null;
 }
 
 function readSafetensorsKeys(filePath, buffer) {
@@ -93,13 +48,14 @@ function detectModelKind(filePath) {
   const lower = String(filePath).toLowerCase();
   let buffer;
   try {
-    buffer = readStart(filePath, HEADER_READ_BYTES);
+    buffer = readStart(filePath, lower.endsWith(".safetensors") ? HEADER_READ_BYTES : 8);
   } catch (_) {
     return { kind: "unknown", detail: "unreadable" };
   }
 
   if (buffer.toString("latin1", 0, 4) === "GGUF") {
-    const architecture = readGgufArchitecture(buffer);
+    let architecture;
+    try { architecture = readGguf(filePath).architecture; } catch { /* unknown header */ }
     if (!architecture) return { kind: "unknown", detail: "gguf" };
     if (IMAGE_ARCHITECTURES.has(architecture.toLowerCase())) return { kind: "image", detail: architecture };
     // "clip" is the mmproj file that gives a text model vision; it lives with the text models
@@ -142,4 +98,4 @@ function detectModelKindCached(filePath) {
   }
 }
 
-module.exports = { detectModelKind, detectModelKindCached, readGgufArchitecture, IMAGE_ARCHITECTURES };
+module.exports = { detectModelKind, detectModelKindCached, IMAGE_ARCHITECTURES };

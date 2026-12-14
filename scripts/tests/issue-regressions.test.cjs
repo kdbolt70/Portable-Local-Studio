@@ -264,7 +264,7 @@ test("issue 90: llama.cpp backend updates on release bumps and mllama fails with
 
   assert.match(ps1, /\.llama-release/);
   assert.match(sh, /\.llama-release/);
-  assert.match(server, /readGgufArchitecture/);
+  assert.match(server, /selected\.metadata\?\.architecture/);
   assert.match(server, /mllama/);
   assert.match(server, /describeLlmProbeFailure/);
   assert.match(server, /failures\.length === 0 \? \{ preferredBackend/);
@@ -307,9 +307,14 @@ test("issue 87: vision catalog models ship matching projectors and never borrow 
   const manager = read("app/frontend/src/components/ModelManager.jsx");
   assert.match(manager, /mmproj-Qwen2\.5-VL-3B-Instruct-Q8_0\.gguf/);
   assert.match(manager, /mmproj-Qwen2\.5-VL-7B-Instruct-Q8_0\.gguf/);
-  const server = read("scripts/server/serve.cjs");
-  assert.match(server, /lower\.includes\("qwen2\.5-vl"\)/);
-  assert.doesNotMatch(server, /lower === "mmproj-model-f16\.gguf" \|\| lower\.includes\("mmproj"\)/);
+  const { resolveFeatures } = require("../server/model-catalog.cjs");
+  const model = { metadata: { name: "Qwen2.5 VL 3B", family: "Qwen2.5" }, capabilities: { vision: "detected" } };
+  const wrong = { isProjector: true, filename: "mmproj-Qwen2.5-VL-3B.gguf",
+    metadata: { ...model.metadata, isProjector: true, name: "Qwen2.5 VL 7B", visionEncoder: true } };
+  const right = { isProjector: true, filename: "renamed.gguf", metadata: { ...model.metadata, isProjector: true, visionEncoder: true } };
+  assert.equal(resolveFeatures(model, [wrong]).projector, undefined);
+  assert.equal(resolveFeatures(model, [wrong, right]).projector, right);
+  assert.equal(resolveFeatures(model, [right, { ...right }]).projector, undefined);
 });
 
 test("issue 86: image backend validation keeps the real failure reason", () => {

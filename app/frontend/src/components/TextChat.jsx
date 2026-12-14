@@ -11,6 +11,8 @@ import {
   stopLlm,
 } from "../services/api";
 import katex from "katex";
+import ChatModelPicker from "./ChatModelPicker";
+import { modelName, historyForModel, switchWarnings } from "../services/chatModels";
 import LibraryPicker from "./LibraryPicker";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import "katex/dist/katex.min.css";
@@ -139,7 +141,7 @@ function TextChat({
 
   const [models, setModels] = useState([]);
   const [status, setStatus] = useState({ ready: false, running: false, settings: {} });
-  const [selectedModel, setSelectedModel] = useState("");
+  const selectedModel = status.ready ? status.settings?.model : "";
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [isBusy, setIsBusy] = useState(false);
@@ -159,19 +161,6 @@ function TextChat({
       setIsLlmLoaded(status.ready ? (status.settings?.model || true) : false);
     }
   }, [status.ready, status.settings?.model, setIsLlmLoaded]);
-
-  const [showModelMenu, setShowModelMenu] = useState(false);
-  const modelMenuRef = useRef(null);
-
-  useEffect(() => {
-    function handleClickOutside(event) {
-      if (modelMenuRef.current && !modelMenuRef.current.contains(event.target)) {
-        setShowModelMenu(false);
-      }
-    }
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
 
   const estimateTokens = (text) => {
     const value = String(text || "").trim();
@@ -194,7 +183,11 @@ function TextChat({
   const bottomRef = useRef(null);
   const textareaRef = useRef(null);
   const completedDownloadRef = useRef("");
-  const loadingModelRef = useRef(null);
+  const switching = useRef(false);
+  // Ignore status requests that began before a model switch or reload.
+  const statusVersion = useRef(0);
+  const cancelLoad = useRef(false);
+  const [unloadPending, setUnloadPending] = useState(false);
   const chatMessagesRef = useRef(null);
   const prevMessagesLengthRef = useRef(0);
   const followGenerationRef = useRef(false);
@@ -348,11 +341,6 @@ function TextChat({
     e.target.value = "";
   };
 
-  useEffect(() => {
-    loadingModelRef.current = loadingModel;
-  }, [loadingModel]);
-
-
   const buildTextStartOptions = (settings) => ({
     threads: settings?.threads || specs?.cpu_cores_physical || 4,
     contextSize: settings?.contextSize ?? 0,
@@ -372,6 +360,7 @@ function TextChat({
   });
 
   const handleThinkingToggle = async () => {
+    if (isBusy || switching.current) return;
     const enabled = !deepThinkEnabled;
     const nextSettings = { ...textSettings, enableThinking: enabled };
 
@@ -390,22 +379,19 @@ function TextChat({
 
     setIsBusy(true);
     try {
-      setTextSettings(nextSettings);
-      await stopLlm();
+      switching.current = true;
+      statusVersion.current++;
       const result = await startLlm(status.settings.model, buildTextStartOptions(nextSettings));
-      setStatus({ ...status, ...result, ready: true, running: true, settings: result.settings });
+      setTextSettings(nextSettings);
+      setStatus({ ...result, running: true });
     } catch (err) {
+      setStatus(await getLlmStatus().catch(() => ({ ready: false, settings: {} })));
       showAlert({ title: "Text Model Reload Failed", message: err.message || String(err), danger: true });
     } finally {
+      switching.current = false;
       setIsBusy(false);
     }
   };
-
-  useEffect(() => {
-    if (!supportsVision) {
-      setAttachments((current) => current.filter((attachment) => attachment.type !== "image"));
-    }
-  }, [supportsVision]);
 
   // Load conversation messages when activeConversationId changes
   useEffect(() => {
@@ -414,9 +400,6 @@ function TextChat({
       const conv = conversations.find(c => c.id === activeConversationId);
       if (conv) {
         setMessages(conv.messages);
-        if (conv.model && models.some(m => m.filename === conv.model)) {
-          setSelectedModel(conv.model);
-        }
         const total = conv.messages.reduce((sum, m) => {
           const text = Array.isArray(m.content)
             ? m.content.map(c => c.text || "").join(" ")
@@ -433,31 +416,26 @@ function TextChat({
       setMessages([]);
       setTokenUsage({ prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 });
     }
-  }, [activeConversationId, conversations, models, isBusy]);
+  }, [activeConversationId, conversations, isBusy]);
+
+  const refreshModels = useCallback(async () => {
+    const list = await listLlmModels();
+    setModels(list.filter(model => !model.isProjector));
+  }, []);
 
   const refresh = useCallback(async () => {
-    const [nextModels, nextStatus] = await Promise.all([listLlmModels(), getLlmStatus()]);
-    const selectableModels = nextModels.filter((model) => !model.isProjector);
-    setModels(selectableModels);
-    setStatus(nextStatus);
-    const active = nextStatus.settings?.model;
-    setSelectedModel((current) => {
-      const saved = localStorage.getItem("selectedLlmModel");
-      const savedExists = selectableModels.some((m) => m.filename === saved);
-      return active || current || (savedExists ? saved : "") || selectableModels[0]?.filename || "";
-    });
-  }, []);
+    const version = statusVersion.current;
+    const [nextStatus] = await Promise.all([getLlmStatus(), refreshModels()]);
+    if (!switching.current && version === statusVersion.current) setStatus(nextStatus);
+  }, [refreshModels]);
 
   useEffect(() => {
     refresh().catch(() => {});
     const timer = setInterval(() => {
+      if (switching.current) return;
+      const version = statusVersion.current;
       getLlmStatus().then((nextStatus) => {
-        setStatus(nextStatus);
-        // If it suddenly loaded or became ready externally, update selection and reset loading states
-        if (nextStatus.ready && nextStatus.settings?.model) {
-          setSelectedModel(nextStatus.settings.model);
-          setLoadingModel(null);
-        }
+        if (!switching.current && version === statusVersion.current) setStatus(nextStatus);
       }).catch(() => {});
       getDownloadProgress().then((state) => {
         if (state.kind === "text" && (state.active || state.error || state.progress === 100)) {
@@ -515,85 +493,67 @@ function TextChat({
   };
 
   const handleModelChange = async (filename) => {
-    if (!filename) {
-      if (status.ready) {
-        setIsBusy(true);
-        try {
-          await stopLlm();
-          setStatus((prev) => ({ ...prev, ready: false, running: false }));
-          setSelectedModel("");
-          setMessages([]);
-          setTokenUsage({ prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 });
-        } catch (err) {
-          showAlert({ title: "Unload Failed", message: err.message || String(err), danger: true });
-        } finally {
-          setIsBusy(false);
-        }
-      }
-      return;
-    }
-
-    // Only one large model fits at a time: if an image model is loaded, ask before swapping
-    const imageStatus = await getBackendStatus().catch(() => null);
-    const imageModel = imageStatus?.ready && imageStatus.settings?.model
-      ? imageStatus.settings.model.split(/[\\/]/).pop().replace(/\.(safetensors|ckpt|gguf)$/i, "")
-      : null;
-    if (imageModel) {
-      const confirmed = await showConfirm({
-        title: "Unload the image model?",
-        message: `${imageModel} is loaded for images. Only one large model can run at a time, so it will be unloaded to load ${filename.replace(/\.gguf$/i, "")}. You can load it again from Images later.`,
-        confirmLabel: "Unload and load",
-      });
-      if (!confirmed) return;
-    }
-
-    setSelectedModel(filename);
-    localStorage.setItem("selectedLlmModel", filename);
-    setIsBusy(true);
-    setLoadingModel(filename);
+    if (isBusy || switching.current) return;
+    const model = models.find(item => item.filename === filename);
+    if (filename && !model) return;
+    switching.current = true;
+    statusVersion.current++;
     try {
-      if (imageModel) {
-        await stopServer();
-        if (setServerRunning) setServerRunning(false);
-      }
+      if (model) {
+        const warnings = switchWarnings(model, {
+          images: messages.some(messageContainsImage) || attachments.some(a => a.type === "image"),
+          tokens: tokenUsage.total_tokens + estimateTokens(input),
+          contextSize: textSettings?.contextSize,
+        });
+        const image = await getBackendStatus().catch(() => null);
+        if (image?.ready) warnings.push("The image generation model will be unloaded to free memory.");
+        if (warnings.length && !await showConfirm({
+          title: "Load " + modelName(model) + "?",
+          message: warnings.join("\n\n"),
+          confirmLabel: "Load model",
+          danger: model.catalog?.status === "restricted",
+        })) return;
 
-      const result = await startLlm(filename, {
-        threads: textSettings?.threads || specs?.cpu_cores_physical || 4,
-        contextSize: textSettings?.contextSize ?? 0,
-        gpuLayers: textSettings?.gpuLayers ?? -1,
-        enableThinking: textSettings?.enableThinking === true,
-        flashAttn: textSettings?.flashAttn,
-        cacheTypeK: textSettings?.cacheTypeK,
-        cacheTypeV: textSettings?.cacheTypeV,
-        mlock: textSettings?.mlock,
-        mmap: textSettings?.mmap,
-        cachePrompt: textSettings?.cachePrompt,
-        defragThold: textSettings?.defragThold,
-        batchSize: textSettings?.batchSize,
-        ubatchSize: textSettings?.ubatchSize,
-        performanceProfile: textSettings?.performanceProfile,
-        preferredBackend: textSettings?.preferredBackend,
-      });
-      setStatus({ ...status, ...result, ready: true, running: true, settings: result.settings });
-      setMessages([]);
-      setTokenUsage({ prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 });
-    } catch (err) {
-      if (loadingModelRef.current === filename) {
-        showAlert({ title: "Text Model Load Failed", message: err.message, danger: true });
+        setIsBusy(true);
+        setLoadingModel(filename);
+        if (image?.ready) {
+          await stopServer();
+          setServerRunning?.(false);
+        }
+        const result = await startLlm(filename, buildTextStartOptions(textSettings));
+        if (cancelLoad.current) return;
+        setStatus({ ...result, running: true });
+        localStorage.setItem("selectedLlmModel", filename);
+        if (tokenUsage.total_tokens + estimateTokens(input) >= result.settings.contextSize) {
+          showAlert({ title: "Chat may be too long", message: "The loaded context is smaller than this estimated chat. Increase context in Settings or start a new chat. Your history is still here." });
+        }
+      } else {
+        setIsBusy(true);
+        await stopLlm();
+        setStatus({ ready: false, running: false, settings: {} });
       }
+    } catch (err) {
+      setStatus(await getLlmStatus().catch(() => ({ ready: false, settings: {} })));
+      if (!cancelLoad.current) showAlert({
+        title: model ? "Could not load " + modelName(model) : "Could not unload model",
+        message: err.message || String(err), danger: true,
+      });
     } finally {
+      if (cancelLoad.current) {
+        await stopLlm().catch(() => {});
+        setStatus(await getLlmStatus().catch(() => ({ ready: false, settings: {} })));
+        cancelLoad.current = false;
+        setUnloadPending(false);
+      }
+      switching.current = false;
       setLoadingModel(null);
       setIsBusy(false);
     }
   };
 
-  const handleCancelLlmLoad = async () => {
-    try {
-      await stopLlm();
-    } catch (_) {}
-    setLoadingModel(null);
-    setIsBusy(false);
-    setSelectedModel("");
+  const handleCancelLlmLoad = () => {
+    cancelLoad.current = true;
+    setUnloadPending(true);
   };
 
   const handleNewChat = () => {
@@ -603,7 +563,11 @@ function TextChat({
   const sendMessage = async () => {
     const text = input.trim();
     const hasAttachments = attachments.length > 0;
-    if ((!text && !hasAttachments) || isBusy || !status.ready) return;
+    if ((!text && !hasAttachments) || isBusy || switching.current || !status.ready) return;
+    if (!supportsVision && attachments.some(a => a.type === "image")) {
+      showAlert({ title: "Image attached", message: "Choose a model with Images or remove the image before sending." });
+      return;
+    }
     setShowLibrary(false);
 
     let convId = activeConversationId;
@@ -621,7 +585,7 @@ function TextChat({
     });
 
     const imageAttachments = attachments.filter(att => att.type === "image");
-    const conversationHasImage = messages.some(messageContainsImage);
+    const conversationHasImage = supportsVision && messages.some(messageContainsImage);
     const requestHasImage = imageAttachments.length > 0 || conversationHasImage;
     const visionInstruction = requestHasImage
       ? "For images in this conversation: answer in natural language, describe the actual image content, and read visible text carefully when relevant. If the user asks a follow-up like \"what is this\" or \"explain\", treat it as referring to the most recent image unless they say otherwise. Do not output raw JSON, arrays, bounding boxes, OCR layout objects, UI class names, or detection labels unless the user explicitly asks for that format."
@@ -671,7 +635,7 @@ function TextChat({
     }
 
     const nextMessages = [...messages, { role: "user", content: userMessageContent }];
-    const requestConversationMessages = [...messages, { role: "user", content: requestUserMessageContent }];
+    const requestConversationMessages = [...historyForModel(messages, supportsVision), { role: "user", content: requestUserMessageContent }];
     followGenerationRef.current = true;
     setMessages(nextMessages);
     setInput("");
@@ -905,9 +869,6 @@ function TextChat({
 
   const hasMessages = messages.length > 0;
   // Shows what is actually loaded, not just what was last chosen
-  const modelLabel = status.ready && status.settings?.model
-    ? status.settings.model.replace(/\.gguf$/i, "")
-    : "Select model";
   const contextMax = status.settings?.contextSize || 4096;
   const contextUsed = tokenUsage.total_tokens || 0;
   const contextPercent = Math.min(100, Math.round((contextUsed / contextMax) * 100));
@@ -949,6 +910,9 @@ function TextChat({
       )}
 
       <div className="chat-composer-inner">
+        {status.ready && !supportsVision && messages.some(messageContainsImage) && (
+          <small role="status">This model sees only the text in earlier messages.</small>
+        )}
         {showLibrary && (
           <LibraryPicker selected={libraryIds} onClose={() => setShowLibrary(false)}
             onQuestion={question => {
@@ -1016,6 +980,7 @@ function TextChat({
               <button
                 type="button"
                 className={`chat-composer-chip ${deepThinkEnabled ? "active" : ""}`}
+                disabled={isBusy}
                 onClick={handleThinkingToggle}
                 aria-pressed={deepThinkEnabled}
                 title={deepThinkEnabled ? "Disable DeepThink reasoning" : "Enable DeepThink reasoning"}
@@ -1027,75 +992,9 @@ function TextChat({
           </div>
 
           <div className="chat-composer-toolbar-right">
-            <div ref={modelMenuRef} className="chat-model-picker">
-              <button
-                type="button"
-                onClick={() => !isBusy && setShowModelMenu(!showModelMenu)}
-                className={`chat-model-trigger ${showModelMenu ? "active" : ""}`}
-                disabled={isBusy}
-                aria-haspopup="menu"
-                aria-expanded={showModelMenu}
-                title={status.ready ? status.settings?.model : "Choose a text model to load"}
-              >
-                {status.ready && <span className="chat-model-dot" aria-hidden="true" />}
-                <span className="chat-model-trigger-label">{modelLabel}</span>
-                <ChevronDown size={15} aria-hidden="true" />
-              </button>
-
-              {showModelMenu && (
-                <div className={`chat-model-menu ${hasMessages ? "up" : ""}`} role="menu">
-                  <div className="chat-model-menu-label">Text models</div>
-                  {models.length === 0 && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="chat-model-menu-item"
-                      onClick={() => {
-                        setShowModelMenu(false);
-                        setActiveTab?.("models");
-                      }}
-                    >
-                      No models yet. Download one in Models
-                    </button>
-                  )}
-                  {models.map((m) => {
-                    const isActive = m.filename === status.settings?.model && status.ready;
-                    return (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        key={m.filename}
-                        className={`chat-model-menu-item ${isActive ? "selected" : ""}`}
-                        onClick={() => {
-                          handleModelChange(m.filename);
-                          setShowModelMenu(false);
-                        }}
-                        title={m.filename}
-                      >
-                        <span className="chat-model-menu-name">{m.filename.replace(/\.gguf$/i, "")}</span>
-                        {isActive && <span className="chat-model-menu-badge">Loaded</span>}
-                      </button>
-                    );
-                  })}
-                  {status.ready && (
-                    <>
-                      <div className="chat-model-menu-divider" />
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="chat-model-menu-item"
-                        onClick={() => {
-                          handleModelChange("");
-                          setShowModelMenu(false);
-                        }}
-                      >
-                        Unload model
-                      </button>
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
+            <ChatModelPicker models={models} active={selectedModel} busy={isBusy}
+              onSelect={handleModelChange} onOpen={() => refreshModels().catch(() => {})}
+              onManage={() => setActiveTab?.("models")} />
 
             {isBusy && status.ready ? (
               <button type="button" className="chat-composer-stop-btn" onClick={handleStopGeneration} aria-label="Stop generating" title="Stop generating">
@@ -1124,16 +1023,16 @@ function TextChat({
       <section className="text-chat-main" aria-label="Chat">
         {loadingModel ? (
           <div className="chat-home">
-            <div className="chat-loading">
+            <div className="chat-loading" role="status">
               <LoaderCircle className="progress-spinner" size={28} aria-hidden="true" />
               <h1 className="chat-home-title">Loading model</h1>
-              <p className="chat-loading-name">{loadingModel.replace(/\.gguf$/i, "")}</p>
+              <p className="chat-loading-name">{modelName(models.find(model => model.filename === loadingModel) || { filename: loadingModel })}</p>
               <p className="chat-loading-note">
-                Starting llama.cpp and loading the weights into memory. This can take up to 30 seconds depending on model size and hardware.
+                Your chat and draft will stay here while the model loads.
               </p>
-              <button type="button" className="m3-btn m3-btn-outlined" onClick={handleCancelLlmLoad}>
+              <button type="button" className="m3-btn m3-btn-outlined" disabled={unloadPending} onClick={handleCancelLlmLoad}>
                 <Square size={13} fill="currentColor" aria-hidden="true" />
-                <span>Cancel</span>
+                <span>{unloadPending ? "Unload queued" : "Unload when ready"}</span>
               </button>
             </div>
           </div>

@@ -13,6 +13,7 @@ const { spawn, spawnSync, execSync, exec, execFile } = require("child_process");
 const { comprehensiveWebSearch } = require("../search/core");
 const { libraryCatalog, searchLibrary } = require("../search/library");
 const { openPdf } = require("../search/collections");
+const { loadCatalog, describeModel, resolveFeatures } = require("./model-catalog.cjs");
 const { detectModelKindCached } = require("./model-kind.cjs");
 
 // HTTP keep-alive agent for llama-server (eliminates TCP handshake per request)
@@ -2031,6 +2032,7 @@ function detectedKindFor(fullPath, link = {}) {
 
 function getLlmModels() {
   try {
+    const catalog = loadCatalog(LLM_MODELS);
     return readdirVisible(LLM_MODELS)
       .filter((filename) => filename.toLowerCase().endsWith(".gguf"))
       .flatMap((filename) => {
@@ -2038,16 +2040,16 @@ function getLlmModels() {
         const link = describeLinkedModel(fullPath);
         const detected = link.missing ? null : detectModelKindCached(fullPath);
         if (detected?.detail === "missing" || detected?.detail === "unreadable") return [];
-        const sizeBytes = link.missing ? 0 : fs.statSync(fullPath, { throwIfNoEntry: false })?.size;
-        if (sizeBytes === undefined) return [];
-        const lower = filename.toLowerCase();
+        const stat = link.missing ? { size: 0 } : fs.statSync(fullPath, { throwIfNoEntry: false });
+        if (!stat) return [];
+        const sizeBytes = stat.size;
         return {
           filename,
           name: filename,
           sizeBytes,
           size: link.missing ? "" : formatBytes(sizeBytes),
           format: "GGUF",
-          isProjector: lower.includes("mmproj"),
+          ...describeModel(fullPath, stat, catalog),
           detectedKind: detected?.kind || "unknown",
           ...link,
         };
@@ -4154,7 +4156,7 @@ function killBackend() {
   });
 }
 
-function chooseAutoContext(modelFilename, isGpu) {
+function chooseAutoContext(modelFilename, isGpu, projector) {
   let modelSizeGb = 4;
   try {
     const modelPath = path.join(LLM_MODELS, modelFilename);
@@ -4164,21 +4166,8 @@ function chooseAutoContext(modelFilename, isGpu) {
     }
   } catch (_) {}
 
-  const lowerFilename = String(modelFilename || "").toLowerCase();
-  const isVisionModel = isVisionModelFilename(lowerFilename);
-  let projectorSizeGb = 0;
-  if (isVisionModel) {
-    try {
-      const files = readdirVisible(LLM_MODELS);
-      const projector = files.find((file) => {
-        const lower = file.toLowerCase();
-        return lower.endsWith(".gguf") && lower.includes("mmproj");
-      });
-      if (projector) {
-        projectorSizeGb = fs.statSync(path.join(LLM_MODELS, projector)).size / (1024 * 1024 * 1024);
-      }
-    } catch (_) {}
-  }
+  const isVisionModel = Boolean(projector);
+  const projectorSizeGb = (projector?.sizeBytes || 0) / (1024 ** 3);
 
   const systemRamGb = os.totalmem() / (1024 * 1024 * 1024);
   let vramGb = 0;
@@ -4231,29 +4220,6 @@ function chooseAutoContext(modelFilename, isGpu) {
   return 2048;
 }
 
-function isVisionModelFilename(filename = "") {
-  const lower = String(filename || "").toLowerCase();
-  return lower.includes("llava") ||
-    lower.includes("vision") ||
-    lower.includes("qwen2vl") ||
-    lower.includes("qwen2-vl") ||
-    lower.includes("qwen2.5-vl") ||
-    lower.includes("qwen3-vl") ||
-    lower.includes("qwen3.5-4b-vision") ||
-    lower.includes("gemma-4") ||
-    lower.includes("gemma4") ||
-    lower.includes("-e2b-") ||
-    lower.includes("e2b-it") ||
-    lower.includes("paligemma") ||
-    lower.includes("minicpm-v") ||
-    lower.includes("internvl") ||
-    lower.includes("phi-3-vision") ||
-    lower.includes("phi3-vision") ||
-    lower.includes("smolvlm") ||
-    lower.includes("moondream") ||
-    lower === "ggml-model-q4_k.gguf";
-}
-
 function buildLlmLoadProfiles(settings = {}, backend = {}) {
   const requestedContext = Number(settings.contextSize);
   const safeContext = requestedContext && requestedContext > 0
@@ -4283,44 +4249,16 @@ const LLAMA_CPP_UNSUPPORTED_ARCHITECTURES = {
   mllama: "Llama 3.2 Vision (mllama) is not supported by llama.cpp, so no backend update can load it. Use a llama.cpp-supported vision model instead (for example Qwen2.5-VL, Gemma 3, or Llava) together with its mmproj file.",
 };
 
-function readGgufArchitecture(modelPath) {
-  let fd = null;
-  try {
-    fd = fs.openSync(modelPath, "r");
-    const buf = Buffer.alloc(64 * 1024);
-    const bytes = fs.readSync(fd, buf, 0, buf.length, 0);
-    if (bytes < 24 || buf.toString("latin1", 0, 4) !== "GGUF") return "";
-    let kvCount = Number(buf.readBigUInt64LE(16));
-    let offset = 24;
-    const readString = () => {
-      const len = Number(buf.readBigUInt64LE(offset));
-      offset += 8;
-      if (len > 4096 || offset + len > bytes) throw new Error("metadata exceeds header window");
-      const value = buf.toString("utf8", offset, offset + len);
-      offset += len;
-      return value;
-    };
-    // GGUF value type sizes for fixed-width scalar types; 8 = string.
-    const scalarSize = { 0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8 };
-    while (kvCount-- > 0) {
-      const key = readString();
-      const type = buf.readUInt32LE(offset);
-      offset += 4;
-      if (type === 8) {
-        const value = readString();
-        if (key === "general.architecture") return value;
-      } else if (scalarSize[type]) {
-        offset += scalarSize[type];
-      } else {
-        return ""; // arrays and unknown types: give up, let llama.cpp report it
-      }
-    }
-  } catch (_) {
-    // Unreadable header: let llama.cpp produce its own error.
-  } finally {
-    if (fd !== null) { try { fs.closeSync(fd); } catch (_) {} }
+function getLlmFeatures(filename, settings) {
+  const models = getLlmModels();
+  const selected = models.find(m => m.filename === filename);
+  if (!selected || selected.isProjector) throw new Error("Select an available text model, not a projector.");
+  const features = resolveFeatures(selected, models, settings.mmproj);
+  const architecture = selected.metadata?.architecture.toLowerCase() || "";
+  if (LLAMA_CPP_UNSUPPORTED_ARCHITECTURES[architecture]) {
+    throw new Error(`${filename}: ${LLAMA_CPP_UNSUPPORTED_ARCHITECTURES[architecture]}`);
   }
-  return "";
+  return { ...features, displayName: selected.catalog?.name || selected.metadata?.name };
 }
 
 async function startLlm(settings = {}) {
@@ -4333,10 +4271,7 @@ async function startLlm(settings = {}) {
     throw new Error("Text generation requires a .gguf model.");
   }
 
-  const architecture = readGgufArchitecture(modelPath).toLowerCase();
-  if (LLAMA_CPP_UNSUPPORTED_ARCHITECTURES[architecture]) {
-    throw new Error(`${filename}: ${LLAMA_CPP_UNSUPPORTED_ARCHITECTURES[architecture]}`);
-  }
+  const features = getLlmFeatures(filename, settings);
 
   const candidates = getLlmBackendCandidates();
   if (candidates.length === 0) {
@@ -4356,7 +4291,7 @@ async function startLlm(settings = {}) {
   for (const backend of sortedCandidates) {
     for (const profile of buildLlmLoadProfiles(settings, backend)) {
       try {
-        await startLlmWithBackend({ ...settings, __loadProfile: profile }, backend);
+        await startLlmWithBackend({ ...settings, __loadProfile: profile }, backend, features);
         llmSettings.backendFallbacks = failures;
         updateLlmModelSettings(filename, {
           // Only pin the backend when the first choice worked; a CPU fallback after a
@@ -4415,7 +4350,7 @@ function llamaServerSupportsFlag(binaryPath, flag) {
   return llamaServerHelpCache.get(binaryPath).includes(flag);
 }
 
-async function startLlmWithBackend(settings = {}, backend) {
+async function startLlmWithBackend(settings, backend, { supportsThinking, isMultimodal, projector, displayName }) {
   const filename = path.basename(String(settings.model || ""));
   const modelPath = path.join(LLM_MODELS, filename);
   if (!filename || !pathInside(modelPath, LLM_MODELS) || !fs.existsSync(modelPath)) {
@@ -4442,7 +4377,7 @@ async function startLlmWithBackend(settings = {}, backend) {
   let contextSize = Number(loadProfile.contextSize ?? settings.contextSize);
   if (!contextSize || contextSize <= 0) {
     const isGpu = backend.mode.includes("GPU") || backend.mode.includes("CUDA") || backend.mode.includes("Vulkan") || backend.mode.includes("Metal") || backend.mode.startsWith("Auto");
-    contextSize = chooseAutoContext(filename, isGpu);
+    contextSize = chooseAutoContext(filename, isGpu, projector);
     console.log(`  [llm] Auto-selected context size: ${contextSize} tokens based on memory limits.`);
   } else {
     contextSize = Math.max(512, Math.min(32768, contextSize));
@@ -4468,9 +4403,9 @@ async function startLlmWithBackend(settings = {}, backend) {
     backendMode: backend.mode,
     backendBinary: path.basename(backend.path),
     loadProfile: loadProfile.name || "requested",
-    enableThinking: effectiveEnableThinking,
-    // Picker hint only. A filename match does not verify chat template support.
-    supportsThinking: /deepseek|qwen3|gemma-4|gemma4|think|r1|e2b|reasoning/i.test(filename),
+    enableThinking: supportsThinking && effectiveEnableThinking,
+    supportsThinking,
+    displayName,
     // New performance settings
     flashAttn: effectiveFlashAttn,
     cacheTypeK: effectiveCacheTypeK,
@@ -4484,70 +4419,7 @@ async function startLlmWithBackend(settings = {}, backend) {
     performanceProfile: settings.performanceProfile || llmSettings.performanceProfile || "balanced",
   };
 
-  let mmprojPath = null;
-  const lowerFilename = filename.toLowerCase();
-  const isMultimodal = isVisionModelFilename(lowerFilename);
-
-  if (isMultimodal) {
-    if (settings.mmproj) {
-      const customProjPath = path.join(LLM_MODELS, path.basename(settings.mmproj));
-      if (fs.existsSync(customProjPath)) {
-        mmprojPath = customProjPath;
-      }
-    }
-    if (!mmprojPath) {
-      try {
-        const files = readdirVisible(LLM_MODELS);
-        let bestMatch = null;
-        
-        // 1. Match by Hugging Face repository prefix (e.g., "unsloth--gemma-4-E2B-it-qat-GGUF--")
-        if (filename.includes("--")) {
-          const lastIndex = filename.lastIndexOf("--");
-          const repoPrefix = filename.substring(0, lastIndex + 2);
-          bestMatch = files.find(file => {
-            const lower = file.toLowerCase();
-            return file.startsWith(repoPrefix) && lower.includes("mmproj") && lower.endsWith(".gguf");
-          });
-        }
-        
-        // 2. Match a projector named after this exact model, e.g.
-        //    Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf -> mmproj-Qwen2.5-VL-3B-Instruct-Q8_0.gguf
-        if (!bestMatch) {
-          const baseName = lowerFilename.replace(/\.gguf$/, "").replace(/[-_.](?:i?q\d[\w]*|f16|bf16|f32)$/i, "");
-          if (baseName.length >= 6) {
-            bestMatch = files.find((file) => {
-              const lower = file.toLowerCase();
-              return lower.endsWith(".gguf") && lower.includes("mmproj") && lower.includes(baseName);
-            });
-          }
-        }
-
-        // 3. Match by model family keyword (e.g. matching model containing "gemma-4" with projector containing "gemma-4")
-        if (!bestMatch) {
-          const keywords = ["gemma-4", "gemma4", "llava", "qwen2.5-vl", "qwen3-vl", "qwen2vl", "qwen2-vl", "paligemma", "minicpm", "internvl", "phi-3", "phi3", "smolvlm", "moondream"];
-          const matchedKeyword = keywords.find(kw => lowerFilename.includes(kw));
-          if (matchedKeyword) {
-            bestMatch = files.find(file => {
-              const lower = file.toLowerCase();
-              return lower.endsWith(".gguf") && lower.includes("mmproj") && lower.includes(matchedKeyword);
-            });
-          }
-        }
-        
-        // 4. General fallback: only a generically named projector (e.g. mmproj-model-f16.gguf).
-        //    A projector named after another model (mmproj-Qwen2.5-VL-...) would make
-        //    llama.cpp fail to load this one.
-        if (!bestMatch) {
-          bestMatch = files.find(file => /^mmproj(?:[-_.]model)?(?:[-_.](?:f16|bf16|f32|q\d\w*))?\.gguf$/i.test(file));
-        }
-        
-        if (bestMatch) {
-          mmprojPath = path.join(LLM_MODELS, bestMatch);
-        }
-      } catch (_) {}
-    }
-  }
-
+  const mmprojPath = projector ? path.join(LLM_MODELS, projector.filename) : null;
   const args = [
     "--model", modelPath,
     "--host", "127.0.0.1",
@@ -4593,7 +4465,7 @@ async function startLlmWithBackend(settings = {}, backend) {
     }
   }
   
-  if (llmSettings.enableThinking === false) {
+  if (llmSettings.supportsThinking && !llmSettings.enableThinking) {
     args.push("--reasoning", "off");           // ✅ Disable reasoning/thinking completely
   } else if (llmSettings.supportsThinking) {
     args.push("--reasoning", "on");            // ✅ Enable reasoning for supported models
@@ -6284,7 +6156,11 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.url === "/api/llm/models" && req.method === "GET") {
-    return json(res, 200, { models: getLlmModels() });
+    const models = getLlmModels();
+    for (const model of models) {
+      if (!model.isProjector) model.visionAvailable = Boolean(resolveFeatures(model, models).projector);
+    }
+    return json(res, 200, { models });
   }
 
   if (req.url.startsWith("/api/huggingface/models") && req.method === "GET") {
@@ -6792,6 +6668,7 @@ async function doLlmChat(req, res, body, retryCount = 0) {
     const requestData = JSON.stringify({
       model: llmSettings.model || "local-model",
       messages: webAugmentation.messages,
+      ...(llmSettings.supportsThinking ? { chat_template_kwargs: { enable_thinking: llmSettings.enableThinking } } : {}),
       temperature: Number.isFinite(Number(body.temperature)) ? Number(body.temperature) : 0.7,
       max_tokens: Math.max(1, Math.min(4096, Number(body.max_tokens) || Number(body.maxTokens) || 1024)),
       stream: isStream,
@@ -6928,7 +6805,7 @@ async function benchmarkLlmBackend(model, backend, baseSettings = {}) {
     contextSize: Math.min(2048, Number(baseSettings.contextSize) || 2048),
     gpuLayers: Number.isFinite(Number(baseSettings.gpuLayers)) ? Number(baseSettings.gpuLayers) : -1,
     enableThinking: false,
-  }, backend);
+  }, backend, getLlmFeatures(model, baseSettings));
 
   const result = await requestJson(`http://127.0.0.1:${PORT_LLM}/v1/chat/completions`, {
     model: llmSettings.model || "local-model",

@@ -59,6 +59,10 @@ export function normalizeModel(model) {
     backendType: model?.backendType || "",
     resolution: model?.resolution || "",
     isProjector: Boolean(model?.isProjector),
+    metadata: model?.metadata,
+    catalog: model?.catalog,
+    capabilities: model?.capabilities,
+    visionAvailable: Boolean(model?.visionAvailable),
     // Set by the local server: where a linked-in-place file lives, whether it went missing,
     // and what the file's header says it is ("image" | "text" | "speech")
     linkedFrom: model?.linkedFrom || "",

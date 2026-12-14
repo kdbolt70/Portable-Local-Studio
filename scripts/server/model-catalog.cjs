@@ -1,0 +1,76 @@
+const fs = require("node:fs");
+const path = require("node:path");
+const { readGguf } = require("./gguf.cjs");
+
+const states = new Set(["detected", "verified", "unsupported", "unknown"]);
+const digest = /^[a-f0-9]{64}$/;
+function loadCatalog(dir) {
+  // Deployment hashes the files. This inexpensive change check is a cache
+  // invalidator, not cryptographic verification of an untrusted drive.
+  try {
+    const file = path.join(dir, "..", "models.json");
+    if (fs.statSync(file).size > 4 * 1024 * 1024) return new Map();
+    const catalog = JSON.parse(fs.readFileSync(file, "utf8"));
+    const entries = new Map(), hashes = new Set();
+    if (catalog.version !== 1 || !Array.isArray(catalog.models)) return entries;
+    for (const m of catalog.models) {
+      if (!m || typeof m.file !== "string" || !digest.test(m.sha256) ||
+          typeof m.id !== "string" || typeof m.name !== "string" ||
+          entries.has(m.file) || hashes.has(m.sha256) ||
+          !["candidate", "testing", "approved", "restricted"].includes(m.status)) return new Map();
+      entries.set(m.file, m);
+      hashes.add(m.sha256);
+    }
+    return entries;
+  } catch {
+    return new Map();
+  }
+}
+
+function describeModel(file, stat, catalog) {
+  let metadata;
+  try { metadata = readGguf(file); } catch { return { isProjector: false }; }
+  const m = catalog.get(path.basename(file));
+  const entry = m && stat.size === m.sizeBytes && stat.mtimeMs === m.mtimeMs ? m : null;
+  const capabilities = { ...metadata.capabilities };
+  for (const key of Object.keys(capabilities)) {
+    const rating = entry?.capabilities?.[key];
+    if (states.has(rating)) capabilities[key] = rating;
+  }
+  return {
+    metadata, capabilities, isProjector: metadata.isProjector,
+    catalog: entry && {
+      id: entry.id, name: entry.name, publisher: entry.publisher, description: entry.description,
+      category: entry.category, status: entry.status, sha256: entry.sha256,
+      visionProjector: entry.companions?.visionProjector,
+    },
+  };
+}
+
+function matchingProjectors(metadata, projectors) {
+  if (!metadata?.name || !metadata.family) return [];
+  return projectors.filter(p => p.metadata?.isProjector && p.metadata.visionEncoder &&
+    p.metadata.name === metadata.name && p.metadata.family === metadata.family);
+}
+
+function resolveFeatures(model, models, requested) {
+  const { capabilities, metadata, catalog } = model || {};
+  const supportsThinking = ["detected", "verified"].includes(capabilities?.thinking);
+  const projectors = models.filter(p => p.isProjector && !p.missing);
+  const expected = catalog?.visionProjector;
+  let projector;
+  if (capabilities?.vision !== "unsupported") {
+    if (expected) {
+      // Never substitute a different artifact for a reviewed companion.
+      projector = projectors.find(p => p.catalog?.sha256 === expected);
+    } else if (requested) {
+      projector = projectors.find(p => p.filename === requested);
+    } else if (capabilities?.vision === "detected") {
+      const matching = matchingProjectors(metadata, projectors);
+      if (matching.length === 1) projector = matching[0];
+    }
+  }
+  const isMultimodal = !!projector || !!expected || ["detected", "verified"].includes(capabilities?.vision);
+  return { supportsThinking, isMultimodal, projector };
+}
+module.exports = { loadCatalog, describeModel, resolveFeatures, matchingProjectors };
