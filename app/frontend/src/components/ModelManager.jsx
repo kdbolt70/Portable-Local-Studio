@@ -535,7 +535,7 @@ function ModelManager({
         ...model,
         format: "Whisper.cpp",
         approxSize: model.size,
-        notes: `${model.language || "Speech"} transcription model. Stored in app/speech-models/.`,
+        notes: `${model.language || "Speech"} transcription model. Stored in Models/Speech/.`,
         recommendedTiers: model.recommended ? ["Low", "Mid", "High"] : [],
       })),
     }];

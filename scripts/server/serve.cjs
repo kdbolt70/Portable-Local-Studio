@@ -90,14 +90,9 @@ if (osPlatform === "win32") {
     BACKEND_PATH = BACKEND_PATHS.linuxVulkan;
   }
 }
-const MODELS  = path.join(ROOT, "app", "models");
-if (!fs.existsSync(MODELS)) {
-  fs.mkdirSync(MODELS, { recursive: true });
-}
-const LLM_MODELS = path.join(ROOT, "app", "llm-models");
-if (!fs.existsSync(LLM_MODELS)) {
-  fs.mkdirSync(LLM_MODELS, { recursive: true });
-}
+const { modelStorage } = require("./model-storage.cjs");
+const { MODELS, LLM_MODELS, SPEECH_MODELS, TTS_MODELS, TTS_CACHE, OPENVINO_MODELS, available: modelStorageAvailable } =
+  modelStorage(ROOT, process.env.PEPPER_ROOT);
 const CHAT_HISTORY = path.join(ROOT, "app", "chat-history");
 if (!fs.existsSync(CHAT_HISTORY)) {
   fs.mkdirSync(CHAT_HISTORY, { recursive: true });
@@ -122,25 +117,13 @@ const LLM_BENCHMARK_PATH = path.join(LLM_CONFIG_DIR, "llm-benchmarks.json");
 if (!fs.existsSync(LLM_CONFIG_DIR)) {
   fs.mkdirSync(LLM_CONFIG_DIR, { recursive: true });
 }
-const SPEECH_MODELS = path.join(ROOT, "app", "speech-models");
-if (!fs.existsSync(SPEECH_MODELS)) {
-  fs.mkdirSync(SPEECH_MODELS, { recursive: true });
-}
 const TRANSCRIPTIONS = path.join(ROOT, "app", "transcriptions");
 if (!fs.existsSync(TRANSCRIPTIONS)) {
   fs.mkdirSync(TRANSCRIPTIONS, { recursive: true });
 }
-const TTS_MODELS = path.join(ROOT, "app", "tts-models");
-if (!fs.existsSync(TTS_MODELS)) {
-  fs.mkdirSync(TTS_MODELS, { recursive: true });
-}
 const TTS_OUTPUTS = path.join(ROOT, "app", "tts-outputs");
 if (!fs.existsSync(TTS_OUTPUTS)) {
   fs.mkdirSync(TTS_OUTPUTS, { recursive: true });
-}
-const TTS_CACHE = path.join(ROOT, "app", "tts-cache");
-if (!fs.existsSync(TTS_CACHE)) {
-  fs.mkdirSync(TTS_CACHE, { recursive: true });
 }
 const WEB_SEARCH_CACHE = path.join(ROOT, "app", "cache", "search");
 if (!fs.existsSync(WEB_SEARCH_CACHE)) {
@@ -213,10 +196,6 @@ const TTS_VOICES = [
   { id: "bf_emma", name: "Emma", language: "en-gb", gender: "Female", recommended: false },
   { id: "bm_george", name: "George", language: "en-gb", gender: "Male", recommended: false },
 ];
-const OPENVINO_MODELS = path.join(ROOT, "app", "openvino-models");
-if (!fs.existsSync(OPENVINO_MODELS)) {
-  fs.mkdirSync(OPENVINO_MODELS, { recursive: true });
-}
 const OUTPUTS = path.join(ROOT, "app", "outputs");
 if (!fs.existsSync(OUTPUTS)) {
   fs.mkdirSync(OUTPUTS, { recursive: true });
@@ -2054,10 +2033,13 @@ function getLlmModels() {
   try {
     return readdirVisible(LLM_MODELS)
       .filter((filename) => filename.toLowerCase().endsWith(".gguf"))
-      .map((filename) => {
+      .flatMap((filename) => {
         const fullPath = path.join(LLM_MODELS, filename);
         const link = describeLinkedModel(fullPath);
-        const sizeBytes = link.missing ? 0 : fs.statSync(fullPath).size;
+        const detected = link.missing ? null : detectModelKindCached(fullPath);
+        if (detected?.detail === "missing" || detected?.detail === "unreadable") return [];
+        const sizeBytes = link.missing ? 0 : fs.statSync(fullPath, { throwIfNoEntry: false })?.size;
+        if (sizeBytes === undefined) return [];
         const lower = filename.toLowerCase();
         return {
           filename,
@@ -2066,7 +2048,7 @@ function getLlmModels() {
           size: link.missing ? "" : formatBytes(sizeBytes),
           format: "GGUF",
           isProjector: lower.includes("mmproj"),
-          detectedKind: detectedKindFor(fullPath, link),
+          detectedKind: detected?.kind || "unknown",
           ...link,
         };
       });
@@ -2239,7 +2221,7 @@ function installTtsCatalogModel(modelIdOrFilename) {
     ...catalogModel,
     installed: true,
     createdAt: new Date().toISOString(),
-    notes: "Kokoro model files are cached under app/tts-cache by kokoro-js on first generation.",
+    notes: "Kokoro model files are cached under Models/Voice/cache on first generation.",
   };
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
   return manifest;
@@ -3068,8 +3050,8 @@ async function getHealth() {
       models: fs.existsSync(TTS_MODELS) ? readdirVisible(TTS_MODELS).filter((file) => file.toLowerCase().endsWith(".json")).length : 0,
       outputs: fs.existsSync(TTS_OUTPUTS) ? readdirVisible(TTS_OUTPUTS).filter((file) => file.toLowerCase().endsWith(".json")).length : 0,
       runtimeInstalled: getTtsRuntimeStatus().installed,
-      totalBytes: getPathSize(TTS_MODELS) + getPathSize(TTS_OUTPUTS) + getPathSize(TTS_CACHE),
-      totalSize: formatBytes(getPathSize(TTS_MODELS) + getPathSize(TTS_OUTPUTS) + getPathSize(TTS_CACHE)),
+      totalBytes: getPathSize(TTS_MODELS) + getPathSize(TTS_OUTPUTS),
+      totalSize: formatBytes(getPathSize(TTS_MODELS) + getPathSize(TTS_OUTPUTS)),
     },
     issues,
   };
@@ -4446,7 +4428,9 @@ async function startLlmWithBackend(settings = {}, backend) {
     throw new Error("llama.cpp is not installed. Run the platform setup script to install the text backend.");
   }
 
-  assertNoOtherActiveRuntime("text", filename);
+  // Switching text models already unloads the previous worker below. An image
+  // runtime still requires explicit confirmation before it can be displaced.
+  if (getActiveHeavyRuntime()?.type === "image") assertNoOtherActiveRuntime("text", filename);
   await killBackend();
   await killOpenVinoWorker();
   await killLlm();
@@ -4704,7 +4688,7 @@ async function startBackend(settings = {}) {
   backendError = null;
   currentSettings = requestedSettings;
   if (!currentSettings.model) {
-    console.log("  [backend] No model found in app/models/ — backend not started");
+    console.log("  [backend] No model found in Models/Image/ — backend not started");
     return;
   }
 
@@ -6119,7 +6103,9 @@ function streamModelUpload(req, filename, targetDir = MODELS, mode = "image") {
         finished = true;
         replaceFileWithRetry(tempPath, destPath);
         console.log(`  [api] Imported model file: ${safeFilename}`);
-        if (mode === "text" || mode === "speech") {
+        if (mode === "tts") {
+          resolve({ filename: safeFilename, format: "Kokoro ONNX" });
+        } else if (mode === "text" || mode === "speech") {
           const stats = fs.statSync(destPath);
           resolve({ filename: safeFilename, name: safeFilename, sizeBytes: stats.size, size: formatBytes(stats.size), format: mode === "speech" ? "Whisper GGML" : "GGUF" });
         } else {
@@ -6140,11 +6126,20 @@ function json(res, code, obj) {
 }
 
 // ── HTTP Server ───────────────────────────────────────────────────────────────
+const modelOperations = new Set([
+  "models", "openvino-models", "start", "benchmark", "restart-backend", "transcribe", "speak",
+  "download-model", "download-openvino-model", "import-model", "link-model", "move-model", "delete-model",
+]);
 const server = http.createServer(async (req, res) => {
   // CORS preflight
   if (req.method === "OPTIONS") {
     res.writeHead(204, { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Content-Type", "Access-Control-Allow-Methods": "GET,POST" });
     res.end(); return;
+  }
+
+  // Keep stop and status endpoints usable if a development drive disappears.
+  if (req.url.startsWith("/api/") && modelOperations.has(req.url.split("?")[0].split("/").pop()) && !modelStorageAvailable()) {
+    return json(res, 503, { error: "Pepper model storage unavailable. Reconnect the drive and refresh." });
   }
 
   if ((req.url.startsWith("/v1/") || req.url.startsWith("/sdapi/")) && ["GET", "POST"].includes(req.method)) {

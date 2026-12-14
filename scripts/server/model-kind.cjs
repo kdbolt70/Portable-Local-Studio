@@ -130,7 +130,12 @@ function detectModelKindCached(filePath) {
   try {
     const stats = fs.statSync(filePath);
     const key = `${filePath}:${stats.size}:${stats.mtimeMs}`;
-    if (!cache.has(key)) cache.set(key, detectModelKind(filePath));
+    if (!cache.has(key)) {
+      const result = detectModelKind(filePath);
+      // A copy operation can hold an exclusive lock even at the final size.
+      if (result.detail === "unreadable") return result;
+      cache.set(key, result);
+    }
     return cache.get(key);
   } catch (_) {
     return { kind: "unknown", detail: "missing" };

@@ -2,7 +2,8 @@ import { createRequire } from "node:module";
 import fs from "node:fs/promises";
 import path from "node:path";
 
-const require = createRequire(import.meta.url);
+const require = createRequire(process.env.TTS_RUNTIME
+  ? path.join(process.env.TTS_RUNTIME, "package.json") : import.meta.url);
 
 function readStdin() {
   return new Promise((resolve, reject) => {
@@ -12,20 +13,6 @@ function readStdin() {
     process.stdin.on("end", () => resolve(data));
     process.stdin.on("error", reject);
   });
-}
-
-function resolveRuntimePackage(name) {
-  const runtime = process.env.TTS_RUNTIME || "";
-  if (runtime) {
-    const pkg = path.join(runtime, "node_modules", name, "dist", "kokoro.js");
-    return pathToFileUrl(pkg);
-  }
-  return name;
-}
-
-function pathToFileUrl(filePath) {
-  const resolved = path.resolve(filePath).replace(/\\/g, "/");
-  return `file:///${resolved.replace(/^\/+/, "")}`;
 }
 
 // Kokoro truncates one call at ~510 tokens, so long text is spoken a sentence at a time and joined.
@@ -86,8 +73,10 @@ async function main() {
   const chunks = splitIntoChunks(payload.text);
   reportProgress({ phase: "loading", done: 0, total: chunks.length });
 
-  const kokoro = await import(resolveRuntimePackage("kokoro-js"));
-  const { KokoroTTS } = kokoro;
+  // Transformers.js uses its own cacheDir even when HF_HOME is set.
+  const { env } = require("@huggingface/transformers");
+  if (payload.cacheDir) env.cacheDir = payload.cacheDir;
+  const { KokoroTTS } = require("kokoro-js");
 
   const tts = await KokoroTTS.from_pretrained(payload.modelId, {
     dtype: payload.dtype || "q8",
