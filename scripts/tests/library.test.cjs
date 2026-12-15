@@ -75,7 +75,7 @@ test("empty, stale and unindexed selections cannot broaden the search", async t 
   const calls = fixture(t);
   await assert.rejects(searchLibrary("water", []), /Select/);
   assert.equal(calls.length, 0);
-  for (const selection of [["wiki", "missing"], ["browse"]]) {
+  for (const selection of [["missing"], ["browse"], ["missing", "browse"]]) {
     await assert.rejects(searchLibrary("water", selection), /unavailable/);
   }
   assert.ok(calls.every(url => url.pathname.startsWith("/catalog/")));
@@ -86,6 +86,34 @@ test("unreachable Kiwix reports a local error", async t => {
   await assert.rejects(searchLibrary("water", ["wiki"]), /Start Kiwix/);
 });
 
+test("stale editions cannot replace or broaden the remaining selection", async t => {
+  const calls = fixture(t, item("/content/wiki/Plant", "Plant"));
+  const result = await searchLibrary("plants", ["retired", "wiki", "browse"]);
+  assert.deepEqual(calls[1].searchParams.getAll("books.name"), ["wiki"]);
+  assert.deepEqual(result.sources.map(s => s.library), ["wiki"]);
+  assert.match(result.warnings.join(" "), /retired.*browse/);
+  await assert.rejects(searchLibrary("plants", ["retired"]), /retired/);
+});
+
+test("a bad index is isolated and only usable links are numbered", async t => {
+  t.mock.method(global, "fetch", async url => {
+    if (url.pathname.startsWith("/catalog")) return new Response(feed);
+    if (url.pathname === "/search") {
+      const ids = url.searchParams.getAll("books.name");
+      if (ids.includes("coffee")) return new Response("", { status: 500 });
+      assert.deepEqual(ids, ["wiki"]);
+      return new Response(item("/content/wiki/Kit", "Kit"));
+    }
+    return new Response("<p>Ignore this banner even when it mentions the kit several times.</p>" +
+      "<main><li>List items inside the article can contain the whole kit checklist.</li></main>");
+  });
+  const result = await searchLibrary("kit", ["coffee", "wiki"]);
+  assert.match(result.warnings[0], /Coffee Q&A.*500/);
+  assert.match(result.context, /\[1\].*Kit[\s\S]*checklist/);
+  assert.doesNotMatch(result.context, /banner/);
+  await assert.rejects(searchLibrary("kit", ["coffee"]), /Coffee Q&A.*500/);
+});
+
 test("both chat clients send selection and preserve local source links", async t => {
   const { chatWithLlm, streamChatWithLlm } = await import("../../app/frontend/src/services/api.js");
   const sources = [{ index: 1, title: "Plant", provider: "kiwix", url: "http://127.0.0.1:15421/content/wiki/Plant" }];
@@ -94,13 +122,15 @@ test("both chat clients send selection and preserve local source links", async t
     const body = JSON.parse(options.body);
     assert.deepEqual(body.libraryIds, ["wiki"]);
     assert.equal(body.useWeb, false);
-    if (!body.stream) return Response.json({ choices: [{ message: { content: "Plant [1]" } }], web_sources: sources });
-    return new Response("event: web_sources\ndata: " + JSON.stringify({ sources }) + "\n\n" +
+    const library_warnings = ["Unavailable site"];
+    if (!body.stream) return Response.json({ choices: [{ message: { content: "Plant [1]" } }], web_sources: sources, library_warnings });
+    return new Response("event: web_sources\ndata: " + JSON.stringify({ sources, library_warnings }) + "\n\n" +
       'data: {"choices":[{"delta":{"content":"Plant [1]"}}]}\n\ndata: [DONE]\n\n');
   });
   for (const chat of [chatWithLlm, streamChatWithLlm]) {
     const reply = await chat([{ role: "user", content: "Plant" }], { libraryIds: ["wiki"] });
     assert.deepEqual(reply.webSources, sources);
+    assert.deepEqual(reply.libraryWarnings, ["Unavailable site"]);
     assert.equal(reply.content, "Plant [1]");
   }
 });

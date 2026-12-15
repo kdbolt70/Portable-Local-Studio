@@ -82,6 +82,9 @@ test("either provider remains discoverable and usable alone", async t => {
   m.noSites = true;
   assert.deepEqual((await libraryCatalog()).libraries.map(b => b.id), ["soma:guide"]);
   await searchLibrary("Water", ["soma:guide"]);
+  const partial = await searchLibrary("Water", ["soma:guide", "wiki"]);
+  assert.deepEqual(partial.sources.map(s => s.provider), ["soma"]);
+  assert.match(partial.warnings[0], /Start Kiwix/);
   m.noSites = false;
   m.noDocs = true;
   assert.deepEqual((await libraryCatalog()).libraries.map(b => b.id), ["wiki"]);

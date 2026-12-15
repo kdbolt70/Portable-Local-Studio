@@ -407,28 +407,21 @@ export async function verifyModel(filename, signal, onProgress) {
 }
 
 export async function listLlmConversations() {
-  const res = await fetch("/api/llm/conversations");
-  const data = await readJsonResponse(res, "The local server returned invalid chat history.");
-  return data.conversations || [];
+  const res = await fetch("/api/llm/conversations", { cache: "no-store" });
+  const data = await readJsonResponse(res, "Could not read chat history.");
+  if (!data.session || !Array.isArray(data.conversations)) throw new Error("Restart Studio and reload to use chat history.");
+  return data;
 }
 
-export async function saveLlmConversation(conversation) {
-  const res = await fetch("/api/llm/save-conversation", {
+export async function updateHistory(action, data) {
+  const res = await fetch("/api/llm/" + action, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ conversation }),
+    body: JSON.stringify(data),
   });
-  const data = await readJsonResponse(res, "The local server returned an invalid chat save response.");
-  return data.conversation;
-}
-
-export async function deleteLlmConversation(id) {
-  const res = await fetch("/api/llm/delete-conversation", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ id }),
-  });
-  return await readJsonResponse(res, "The local server returned an invalid chat delete response.");
+  const result = await readJsonResponse(res, "Could not update chat history.");
+  if (!result.ok || (action === "save-conversation" && !result.revision)) throw new Error("Save was not confirmed.");
+  return result;
 }
 
 export async function searchHuggingFaceModels(query = "", filters = [], page = 1, signal) {
@@ -499,6 +492,7 @@ export async function chatWithLlm(messages, options = {}) {
       stop: options.stop,
       libraryIds: options.libraryIds,
       useWeb: options.useWeb === true,
+      webQuery: options.useWeb === true ? options.webQuery : undefined,
       timeFilter: options.timeFilter || "any",
     }),
   });
@@ -509,6 +503,7 @@ export async function chatWithLlm(messages, options = {}) {
     content,
     usage: data?.usage || null,
     webSources: data?.web_sources || [],
+    ...(data?.library_warnings?.length ? { libraryWarnings: data.library_warnings } : {}),
   };
 }
 
@@ -521,6 +516,7 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
       temperature: options.temperature,
       max_tokens: options.maxTokens,
       stream: true,
+      historySession: options.historySession,
       // New sampling parameters
       top_p: options.topP,
       top_k: options.topK,
@@ -532,6 +528,7 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
       stop: options.stop,
       libraryIds: options.libraryIds,
       useWeb: options.useWeb === true,
+      webQuery: options.useWeb === true ? options.webQuery : undefined,
       timeFilter: options.timeFilter || "any",
     }),
   };
@@ -555,6 +552,7 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
   let timings = null;
   let finishReason = null;
   let webSources = [];
+  let libraryWarnings = [];
 
   const normalizeTextDelta = (value) => {
     if (typeof value === "string") return value;
@@ -599,6 +597,7 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
     }
     if (eventName === "web_sources") {
       webSources = parsed.sources || [];
+      libraryWarnings = parsed.library_warnings || [];
       return false;
     }
     const choice = parsed.choices?.[0];
@@ -647,7 +646,8 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
 
     if (!finished && buffer.trim()) consumeEvent(buffer);
     if (!content && !reasoningContent) throw new Error("The text model returned an empty streamed response.");
-    return { content, reasoningContent, usage, timings, finishReason, webSources };
+    return { content, reasoningContent, usage, timings, finishReason, webSources,
+      ...(libraryWarnings.length ? { libraryWarnings } : {}) };
   } finally {
     reader.releaseLock();
   }

@@ -30,8 +30,9 @@ export default function LibraryPicker({ selected, onChange, onClose, onQuestion 
 
   // Select all must exclude archives that can be browsed but lack a full-text index.
   const available = books.filter(book => book.searchable).map(book => book.id);
-  const missing = selected.some(id => !available.includes(id));
-  const websites = books.filter(book => book.provider !== "soma");
+  const missing = selected.filter(id => !available.includes(id));
+  const websites = books.filter(book => book.provider !== "soma")
+    .sort((a, b) => a.title.localeCompare(b.title));
   const groups = [
     ["Document collections", books.filter(book => book.provider === "soma")],
     ["Offline websites", websites],
@@ -51,8 +52,13 @@ export default function LibraryPicker({ selected, onChange, onClose, onQuestion 
       {loading ? <span role="status">Looking for collections…</span> : error ? <span role="alert">{error}</span> : (
         <>
           {!books.length && !warnings.length && <span>No collections found. Check the drive and refresh.</span>}
-          {missing && <span role="alert">A selected collection is unavailable. Clear the selection and choose again.</span>}
           <div className="library-options">
+            {missing.length > 0 && <div role="alert" className="library-warning">
+              Unavailable: {missing.map(id => books.find(book => book.id === id)?.title || id).join(", ")}
+              <button type="button" onClick={() => onChange(selected.filter(id => available.includes(id)))}>
+                Remove unavailable
+              </button>
+            </div>}
             {warnings.map(warning => <div key={warning} role="status">{warning}</div>)}
             {groups.map(([name, items]) => items.length > 0 && (
               <div key={name} className="library-group">
@@ -65,6 +71,10 @@ export default function LibraryPicker({ selected, onChange, onClose, onQuestion 
                           ? [...selected, book.id] : selected.filter(id => id !== book.id))} />
                       {book.title}{!book.searchable && " (browse only)"}
                     </label>
+                    {!book.searchable && book.provider !== "soma" &&
+                      <a href={`http://127.0.0.1:15421/content/${book.id}/`} target="_blank" rel="noreferrer">
+                        Open {book.title} ↗
+                      </a>}
                     {book.files && <details>
                       <summary>{book.files.filter(f => f.role === "documents").length} searchable PDFs · {book.region} · {book.language.toUpperCase()} · Explore</summary>
                       <p>{book.description}</p>

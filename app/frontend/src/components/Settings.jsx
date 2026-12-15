@@ -248,7 +248,7 @@ function Settings({
 
   const handleSaveTextSettings = async () => {
     try {
-      setTextSettings(pendingTextSettings);
+      await setTextSettings(pendingTextSettings);
       if (llmStatus.ready) {
         await stopLlm();
         setLlmStatus((prev) => ({ ...prev, ready: false, running: false }));
@@ -515,8 +515,11 @@ function Settings({
       status = await getLlmStatus();
     } catch (_) {}
     if (!status?.ready || !status?.settings?.model) {
-      setPendingTextSettings(nextSettings);
-      setTextSettings(nextSettings);
+      try {
+        await setTextSettings(nextSettings);
+      } catch (err) {
+        await showAlert({ title: "Save failed", message: err.message });
+      }
       return;
     }
 
@@ -530,7 +533,7 @@ function Settings({
 
     try {
       setPendingTextSettings(nextSettings);
-      setTextSettings(nextSettings);
+      await setTextSettings(nextSettings);
       await stopLlm();
       await startLlm(status.settings.model, buildTextStartOptions(nextSettings));
     } catch (err) {
@@ -877,7 +880,7 @@ function Settings({
         <ul className="row-list">
           <SettingRow
             title="System prompt"
-            description="Sets the assistant's personality and instructions"
+            description="Saved with this Studio installation. Applies to new replies."
             htmlFor="settings-system-prompt"
             wide
           >

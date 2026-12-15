@@ -293,7 +293,9 @@ test("issue 85: chat shows reasoning, scrolls only the message list, renders tab
   assert.match(chat, /katex\.renderToString/);
   assert.match(chat, /extractPdfText/);
   const server = read("scripts/server/serve.cjs");
-  assert.match(server, /async function planWebSearchQuery/);
+  // Pepper requires review instead of inferring a query from previous turns.
+  assert.match(server, /onlineQuery\(body\.webQuery\)/);
+  assert.doesNotMatch(server, /planWebSearchQuery/);
 });
 
 test("issue 82: speech upload converts any browser-decodable audio to 16 kHz WAV", () => {

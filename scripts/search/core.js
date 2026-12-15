@@ -1,7 +1,5 @@
-const path = require("path");
 const { webSearch } = require("./providers");
 const { fetchPageContent } = require("./content");
-const { readCache, writeCache } = require("./cache");
 
 function truncateText(value, maxChars) {
   const text = String(value || "").replace(/\s+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
@@ -47,10 +45,6 @@ async function comprehensiveWebSearch(query, options = {}) {
   const resultLimit = Math.max(1, Math.min(8, Number(options.resultLimit) || 5));
   const fetchLimit = Math.max(0, Math.min(resultLimit, Number(options.fetchLimit) || 3));
   const contentChars = Math.max(500, Math.min(6000, Number(options.contentChars) || 2200));
-  const cacheDir = options.cacheDir || path.join(process.cwd(), "app", "cache", "search");
-  const cacheKey = JSON.stringify({ query: trimmed, resultLimit, fetchLimit, timeFilter: options.timeFilter || "any" });
-  const cached = readCache(cacheDir, cacheKey, options.ttlMs);
-  if (cached) return { ...cached, cached: true };
 
   const results = await webSearch(trimmed, { limit: resultLimit, timeFilter: options.timeFilter });
   const fetched = await Promise.allSettled(results.slice(0, fetchLimit).map((result) => fetchPageContent(result.url, {
@@ -79,7 +73,6 @@ async function comprehensiveWebSearch(query, options = {}) {
     sources,
     cached: false,
   };
-  writeCache(cacheDir, cacheKey, payload);
   return payload;
 }
 

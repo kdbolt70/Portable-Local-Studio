@@ -1,5 +1,6 @@
 import { enabledScreen, features } from "./features";
-import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo, useSyncExternalStore } from "react";
+import { browserPreferences, createChatStore, defaultPrompt } from "./services/chatHistory";
 import Sidebar from "./components/Sidebar";
 import TopStatusBar from "./components/TopStatusBar";
 import Generator from "./components/Generator";
@@ -8,7 +9,7 @@ import Settings from "./components/Settings";
 import TextChat from "./components/TextChat";
 import SpeechTranscriber from "./components/SpeechTranscriber";
 import TextToSpeech from "./components/TextToSpeech";
-import { cleanupCandidates, formatBytes, getCleanupCandidates, getDiagnostics, getHardwareSpecs, getHealth, getTelemetry, getBackendOptions, getBackendStatus, listGeneratedOutputs, listLlmConversations, saveLlmConversation, deleteLlmConversation, listSpeechTranscriptions, deleteSpeechTranscription, listTtsOutputs, deleteTtsOutput } from "./services/api";
+import { cleanupCandidates, formatBytes, getCleanupCandidates, getDiagnostics, getHardwareSpecs, getHealth, getTelemetry, getBackendOptions, getBackendStatus, listGeneratedOutputs, updateHistory, listSpeechTranscriptions, deleteSpeechTranscription, listTtsOutputs, deleteTtsOutput } from "./services/api";
 import "./App.css";
 
 // Screens live in the URL hash (#/chat, #/chat/<id>, #/images, ...) so a refresh
@@ -142,12 +143,13 @@ function App() {
   });
 
   const [textSettings, setTextSettings] = useState(() => {
-    const saved = localStorage.getItem("textSettings");
+    const saved = localStorage.getItem("pepper.textPreferences");
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
         return {
           ...parsed,
+          systemPrompt: defaultPrompt,
           enableThinking: parsed.enableThinking === true,
           maxTokens: !parsed.maxTokens || parsed.maxTokens === 384 ? 1024 : parsed.maxTokens,
           responseTokenMode: parsed.responseTokenMode || "auto",
@@ -157,7 +159,7 @@ function App() {
     return {
       contextSize: 0,
       temperature: 0.7,
-      systemPrompt: "You are a helpful local AI assistant.",
+      systemPrompt: defaultPrompt,
       threads: Math.max(4, Math.min(16, (navigator.hardwareConcurrency || 4) - 2)),
       enableThinking: false,
       // New performance settings
@@ -184,7 +186,7 @@ function App() {
   });
 
   useEffect(() => {
-    localStorage.setItem("textSettings", JSON.stringify(textSettings));
+    localStorage.setItem("pepper.textPreferences", JSON.stringify(browserPreferences(textSettings)));
   }, [textSettings]);
 
   const [speechSettings, setSpeechSettings] = useState(() => {
@@ -236,7 +238,10 @@ function App() {
   }, [ttsSettings]);
 
   // Lifted Chat History States
-  const [conversations, setConversations] = useState([]);
+  const [store] = useState(createChatStore);
+  const history = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const { conversations } = history;
+  const generating = useRef(null);
   const [activeConversationId, setActiveConversationId] = useState(() => readRoute().conversationId);
 
   // Keep the URL in step with the screen; the first sync replaces the entry so the
@@ -284,121 +289,42 @@ function App() {
   const [ttsOutputs, setTtsOutputs] = useState([]);
   const [selectedTtsOutput, setSelectedTtsOutput] = useState(null);
 
-  const sanitizeMessageForStorage = (message) => {
-    if (!Array.isArray(message?.content)) return message;
-    return {
-      ...message,
-      content: message.content.map((item) => {
-        if (item?.type !== "image_url") return item;
-        return {
-          type: "text",
-          text: "[Attached image omitted from saved chat history]",
-        };
-      }),
-    };
-  };
-
-  const sanitizeConversationForStorage = (conversation) => ({
-    ...conversation,
-    messages: Array.isArray(conversation.messages)
-      ? conversation.messages.map(sanitizeMessageForStorage)
-      : [],
-  });
-
-  const persistConversation = (conversation) => {
-    const compactConversation = sanitizeConversationForStorage(conversation);
-    try {
-      saveLlmConversation(compactConversation).catch((err) => {
-        console.warn("Could not save chat history to app folder:", err);
-      });
-    } catch (err) {
-      console.warn("Could not save chat history:", err);
-    }
-  };
+  useEffect(() => {
+    store.open();
+  }, [store]);
 
   useEffect(() => {
-    let cancelled = false;
-    async function loadConversations() {
-      let legacyConversations = [];
-      const legacySaved = localStorage.getItem("chat_conversations");
-      if (legacySaved) {
-        try {
-          legacyConversations = JSON.parse(legacySaved);
-        } catch (_) {
-          localStorage.removeItem("chat_conversations");
-        }
-      }
+    if (!history.session) return;
+    setTextSettings(prev => ({ ...prev, systemPrompt: history.systemPrompt ?? defaultPrompt }));
+  }, [history.session, history.systemPrompt]);
 
-      try {
-        const diskConversations = await listLlmConversations();
-        const diskIds = new Set(diskConversations.map((conversation) => conversation.id));
-        const missingLegacy = legacyConversations
-          .map(sanitizeConversationForStorage)
-          .filter((conversation) => conversation.id && !diskIds.has(conversation.id));
-
-        if (missingLegacy.length > 0) {
-          await Promise.all(missingLegacy.map((conversation) => saveLlmConversation(conversation)));
-        }
-
-        const merged = [...diskConversations, ...missingLegacy]
-          .sort((a, b) => Number(b.timestamp || 0) - Number(a.timestamp || 0));
-        if (!cancelled) setConversations(merged);
-        if (legacySaved) localStorage.removeItem("chat_conversations");
-      } catch (err) {
-        console.warn("Could not load chat history from app folder:", err);
-        if (!cancelled && legacyConversations.length > 0) {
-          setConversations(legacyConversations.map(sanitizeConversationForStorage));
-        }
-      }
-    }
-    loadConversations();
-    return () => {
-      cancelled = true;
+  useEffect(() => {
+    if (!history.pending && !history.failures.length) return;
+    const warn = event => {
+      event.preventDefault();
+      event.returnValue = "";
     };
-  }, []);
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [history.pending, history.failures.length]);
 
-  const saveConversationState = useCallback((id, msgs, modelName, newTitle = null) => {
-    setConversations((prev) => {
-      const list = [...prev];
-      const idx = list.findIndex(c => c.id === id);
-      let conversation;
-      if (idx !== -1) {
-        conversation = {
-          ...list[idx],
-          messages: msgs,
-          timestamp: Date.now(),
-          model: modelName,
-          ...(newTitle ? { title: newTitle } : {})
-        };
-        list[idx] = conversation;
-      } else {
-        conversation = {
-          id,
-          title: newTitle || "Chat Session",
-          model: modelName,
-          messages: msgs,
-          timestamp: Date.now()
-        };
-        list.unshift(conversation);
-      }
-      persistConversation(conversation);
-      return list;
-    });
-  }, []);
-
-  const handleDeleteConversation = useCallback((id, e) => {
-    if (e) e.stopPropagation();
-    setConversations((prev) => {
-      const filtered = prev.filter((c) => c.id !== id);
-      return filtered;
-    });
-    deleteLlmConversation(id).catch((err) => {
-      console.warn("Could not delete chat history from app folder:", err);
-    });
-    if (activeConversationId === id) {
-      setActiveConversationId(null);
+  const applyTextSettings = async next => {
+    if (next.systemPrompt !== textSettings.systemPrompt) {
+      if (!history.session) throw new Error("Wait for chat history to load before changing the prompt.");
+      await updateHistory("chat-prompt", { systemPrompt: next.systemPrompt, session: history.session });
     }
-  }, [activeConversationId]);
+    setTextSettings(next);
+  };
+
+  const handleDeleteConversation = useCallback(async (id, e) => {
+    e?.stopPropagation();
+    if (generating.current === id) {
+      return showAlert({ title: "Chat in use", message: "Stop the reply before deleting this chat." });
+    }
+    const result = await store.remove(id);
+    if (result?.error) return showAlert({ title: "Could not delete chat", message: result.error });
+    if (result === true) setActiveConversationId(current => current === id ? null : current);
+  }, [store, showAlert]);
 
   const refreshSpeechTranscriptions = useCallback(async () => {
     try {
@@ -773,6 +699,23 @@ function App() {
 
       {/* Main Panel */}
       <div className="main-content">
+        {(history.loadError || history.unreadable.length > 0 || history.interrupted > 0 || history.failures.length > 0) && (
+          <div className="history-notice" role="alert">
+            {history.loadError && <div>Chat history unavailable. {history.loadError}
+              <button type="button" onClick={store.open}>Retry loading</button>
+            </div>}
+            {history.unreadable.length > 0 && <details>
+              <summary>Couldn’t read {history.unreadable.length} saved {history.unreadable.length === 1 ? "file" : "files"}. Originals kept on disk.</summary>
+              {history.unreadable.map(name => <div key={name}>{name}</div>)}
+            </details>}
+            {history.interrupted > 0 && <div>Interrupted save detected. Check the temporary files in Studio/app/chat-history.</div>}
+            {history.failures.map(failure => (
+              <div key={failure.id}>“{failure.title}” isn’t saved. Keep this tab open. {failure.message}
+                <button type="button" onClick={() => store.retry(failure.id)}>Retry save</button>
+              </div>
+            ))}
+          </div>
+        )}
         {/* Top telemetry specs chips bar */}
         {showTopBar && (
         <TopStatusBar
@@ -843,10 +786,12 @@ function App() {
             setActiveModel={setActiveModel}
             setServerRunning={setServerRunning}
             conversations={conversations}
-            setConversations={setConversations}
+            historySession={history.session}
+            generating={generating}
+            isRemoved={store.isRemoved}
             activeConversationId={activeConversationId}
             setActiveConversationId={setActiveConversationId}
-            saveConversationState={saveConversationState}
+            saveConversationState={store.save}
             setIsLlmLoaded={setIsLlmLoaded}
             setActiveTab={setActiveTab}
             onThreadChange={setChatInThread}
@@ -897,7 +842,7 @@ function App() {
             showAlert={showAlert}
             showConfirm={showConfirm}
             textSettings={textSettings}
-            setTextSettings={setTextSettings}
+            setTextSettings={applyTextSettings}
             speechSettings={speechSettings}
             setSpeechSettings={setSpeechSettings}
             ttsSettings={ttsSettings}

@@ -125,7 +125,9 @@ function TextChat({
   setActiveModel, 
   setServerRunning,
   conversations,
-  setConversations,
+  historySession,
+  generating,
+  isRemoved,
   activeConversationId,
   setActiveConversationId,
   saveConversationState,
@@ -153,6 +155,7 @@ function TextChat({
   const [dictating, setDictating] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
   const [useWebSearch, setUseWebSearch] = useState(false);
+  useEffect(() => { setUseWebSearch(false); }, [activeConversationId]);
   const [showLibrary, setShowLibrary] = useState(false);
   const [libraryIds, setLibraryIds] = useState([]);
   const [webTimeFilter, setWebTimeFilter] = useState("any");
@@ -403,22 +406,20 @@ function TextChat({
   // Load conversation messages when activeConversationId changes
   useEffect(() => {
     if (isBusy) return;
-    if (activeConversationId) {
-      const conv = conversations.find(c => c.id === activeConversationId);
-      if (conv) {
-        setMessages(conv.messages);
-        const total = conv.messages.reduce((sum, m) => {
-          const text = Array.isArray(m.content)
-            ? m.content.map(c => c.text || "").join(" ")
-            : (m.content || "");
-          return sum + estimateTokens(text) + estimateTokens(m.reasoning || "");
-        }, 0);
-        setTokenUsage({
-          prompt_tokens: Math.round(total * 0.7),
-          completion_tokens: Math.round(total * 0.3),
-          total_tokens: total
-        });
-      }
+    const conv = conversations.find(c => c.id === activeConversationId);
+    if (conv) {
+      setMessages(conv.messages);
+      const total = conv.messages.reduce((sum, m) => {
+        const text = Array.isArray(m.content)
+          ? m.content.map(c => c.text || "").join(" ")
+          : (m.content || "");
+        return sum + estimateTokens(text) + estimateTokens(m.reasoning || "");
+      }, 0);
+      setTokenUsage({
+        prompt_tokens: Math.round(total * 0.7),
+        completion_tokens: Math.round(total * 0.3),
+        total_tokens: total
+      });
     } else {
       setMessages([]);
       setTokenUsage({ prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 });
@@ -600,17 +601,43 @@ function TextChat({
   const sendMessage = async () => {
     const text = input.trim();
     const hasAttachments = attachments.length > 0;
-    if (dictating || (!text && !hasAttachments) || isBusy || switching.current || !status.ready) return;
+    if (!historySession || dictating || (!text && !hasAttachments) || isBusy || switching.current || !status.ready) return;
+    if (isRemoved(activeConversationId)) return;
     if (!supportsVision && attachments.some(a => a.type === "image")) {
       showAlert({ title: "Image attached", message: "Choose a model with Images or remove the image before sending." });
       return;
+    }
+    // Only the editable draft seeds a one-shot query. Do this before adding
+    // attachments, creating the chat or clearing the draft so Cancel is safe.
+    let webQuery;
+    if (useWebSearch) {
+      let query = text.slice(0, 300);
+      const confirmed = await showConfirm({
+        title: "Search the web?",
+        message: <>
+          DuckDuckGo receives the text below. Pepper may also visit result pages.
+          <label className="web-query-review">Search text
+            <textarea autoFocus spellCheck={false} autoComplete="off" rows={4} maxLength={300}
+              defaultValue={query} onChange={e => { query = e.target.value; }} />
+          </label>
+          Your original message, attachments and chat history stay local unless you include their text above.
+        </>,
+        confirmLabel: "Search online",
+      });
+      if (!confirmed) return;
+      webQuery = query.trim();
+      if (!webQuery) {
+        await showAlert({ title: "No search sent", message: "Enter search text or turn off Web to chat locally." });
+        return;
+      }
+      setUseWebSearch(false);
     }
     setShowLibrary(false);
 
     let convId = activeConversationId;
     let isNew = false;
-    if (!convId) {
-      convId = "chat_" + Date.now();
+    if (!convId || !conversations.some(c => c.id === convId)) {
+      convId = "chat_" + crypto.randomUUID();
       setActiveConversationId(convId);
       isNew = true;
     }
@@ -678,6 +705,7 @@ function TextChat({
     setInput("");
     setIsBusy(true);
 
+    generating.current = convId;
     const displayTitleText = text || (imageAttachments.length > 0 ? "Sent Image" : "Sent File");
     // Keep the full first line; the sidebar truncates visually
     const firstTitle = isNew ? displayTitleText.split("\n")[0].slice(0, 80) : null;
@@ -692,6 +720,8 @@ function TextChat({
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
+    let assistantText = "";
+    let assistantReasoning = "";
 
     try {
       const systemPrompt = textSettings?.systemPrompt || "You are a helpful local AI assistant.";
@@ -715,9 +745,7 @@ function TextChat({
         total_tokens: promptTokenEstimate,
       });
 
-      let assistantText = "";
       let rawAssistantText = "";
-      let assistantReasoning = "";
       let streamedTokens = 0;
       let firstTokenAt = null;
       let thinkingStartedAt = null;
@@ -731,6 +759,7 @@ function TextChat({
         : getAutoMaxResponseTokens(promptTokenEstimate, thinkingEnabled);
 
       const response = await streamChatWithLlm(requestMessages, {
+        historySession,
         temperature: textSettings?.temperature || 0.7,
         maxTokens: effectiveMaxTokens,
         topP: textSettings?.topP,
@@ -740,6 +769,7 @@ function TextChat({
         seed: textSettings?.seed,
         enableThinking: thinkingEnabled,
         useWeb: useWebSearch,
+        webQuery,
         libraryIds,
         timeFilter: webTimeFilter,
         signal: controller.signal,
@@ -842,6 +872,7 @@ function TextChat({
         thinkingDuration: finalThinkingDuration,
         generationStats,
         webSources: response.webSources || [],
+        libraryWarnings: response.libraryWarnings || [],
       }];
       setMessages(finalMessages);
       saveConversationState(convId, finalMessages, selectedModel);
@@ -867,27 +898,23 @@ function TextChat({
       setAttachments([]);
     } catch (err) {
       if (err.name === "AbortError") {
-        setMessages((prev) => {
-          const updated = [...prev];
-          if (updated.length > 0 && updated[updated.length - 1].role === "assistant") {
-            const lastMsg = updated[updated.length - 1];
-            updated[updated.length - 1] = {
-              ...lastMsg,
-              generationStats: lastMsg.generationStats ? {
-                ...lastMsg.generationStats,
-                status: "complete",
-              } : null
-            };
-            saveConversationState(convId, updated, selectedModel);
-          }
-          return updated;
-        });
+        // Use the latest streamed text even if its animation frame hasn't run.
+        const updated = assistantText || assistantReasoning ? [...nextMessages, {
+          role: "assistant", content: assistantText, reasoning: assistantReasoning,
+          generationStats: { status: "complete" },
+        }] : nextMessages;
+        setMessages(updated);
+        saveConversationState(convId, updated, selectedModel);
       } else {
         const finalMessages = [...nextMessages, { role: "assistant", content: `Error: ${err.message}`, error: true }];
         setMessages(finalMessages);
         saveConversationState(convId, finalMessages, selectedModel);
       }
     } finally {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+      tokenBufferRef.current = null;
+      generating.current = null;
       setIsBusy(false);
       abortControllerRef.current = null;
       setTimeout(() => {
@@ -1064,7 +1091,7 @@ function TextChat({
                 type="button"
                 className="chat-composer-send-btn"
                 onClick={sendMessage}
-                disabled={dictating || (!input.trim() && attachments.length === 0) || !status.ready}
+                disabled={!historySession || dictating || (!input.trim() && attachments.length === 0) || !status.ready}
                 aria-label="Send message"
                 title="Send message"
               >
@@ -1143,7 +1170,7 @@ function TextChat({
                 </svg>
                 <span>{contextPercent}%</span>
               </div>
-              <button type="button" className="chat-thread-btn" onClick={handleClearChat} aria-label="Clear this chat" title="Clear this chat">
+              <button type="button" className="chat-thread-btn" disabled={isBusy} onClick={handleClearChat} aria-label="Clear this chat" title="Clear this chat">
                 <Trash2 size={16} />
               </button>
             </div>
@@ -1178,6 +1205,12 @@ function TextChat({
                             timeElapsed={Number(message.thinkingDuration) || 0}
                             isComplete={!message.generationStats || message.generationStats.status === "complete"}
                           />
+                        )}
+                        {message.role === "assistant" && Array.isArray(message.libraryWarnings) && message.libraryWarnings.length > 0 && (
+                          <div role="status" className="library-warning">
+                            <strong>Only some selected sources were available.</strong>
+                            {message.libraryWarnings.map((warning, i) => <div key={i}>{warning}</div>)}
+                          </div>
                         )}
                         {(hasDisplayContent || message.error) && (
                           <div className={`chat-bubble ${message.error ? "error" : ""}`}>

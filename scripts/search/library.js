@@ -13,7 +13,11 @@ async function readLocal(path, limit = 2_000_000) {
   } catch {
     throw new Error("Offline library unavailable. Start Kiwix and try again.");
   }
-  if (!response.ok) throw new Error("Library request failed (HTTP " + response.status + "). Refresh the library.");
+  if (!response.ok) {
+    const error = new Error("Library request failed (HTTP " + response.status + "). Refresh the library.");
+    error.status = response.status;
+    throw error;
+  }
   const chunks = [];
   let size = 0;
   for await (const chunk of response.body) {
@@ -84,19 +88,16 @@ function passage(html, terms, isQA) {
   // Stack Exchange puts the question before the answers. Prefer answer text.
   const start = isQA ? clean.search(/<div\b[^>]*\bdata-answerid=/i) : 0;
   if (start < 0) return "";
-  const paragraphs = [...clean.slice(start).matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)]
-    .map(m => text(m[1])).filter(p => p.length >= 45);
+  // Mirrored sites often put navigation and banners before the article, and
+  // Ready.gov puts much of its useful text in lists rather than paragraphs.
+  const article = isQA ? clean.slice(start) : clean.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1] || clean;
+  const paragraphs = [...article.matchAll(/<(p|li)\b[^>]*>([\s\S]*?)<\/\1>/gi)]
+    .map(m => text(m[2])).filter(p => p.length >= 45);
   const score = p => terms.reduce((n, word) => n + Number(p.toLowerCase().includes(word)), 0);
   return paragraphs.sort((a, b) => score(b) - score(a)).slice(0, 2).join("\n").slice(0, 850);
 }
 
-async function searchWebsites(query, ids) {
-  const terms = termsOf(query.split("[Attached File:")[0].slice(0, 500));
-  if (!terms.length) throw new Error("Enter a topic to search in the selected libraries.");
-  const catalog = await listLibraries();
-  // A drive or archive may have changed since the picker opened. Reject stale selections as a unit.
-  const books = [...new Set(ids)].map(id => catalog.find(book => book.id === id && book.searchable));
-  if (books.some(book => !book)) throw new Error("A selected library is unavailable. Refresh the library selection.");
+async function searchBooks(books, terms) {
   let hits = await candidates(books, terms);
   if (!hits.length && terms.length > 2) {
     // Retry the two longest words when the full set is too restrictive.
@@ -106,7 +107,11 @@ async function searchWebsites(query, ids) {
   const results = await Promise.allSettled(hits.slice(0, 5).map(async hit => ({
     ...hit, excerpt: passage(await readLocal(hit.path, 8_000_000), terms, hit.book.isQA),
   })));
-  const pages = results.filter(r => r.status === "fulfilled" && r.value.excerpt).slice(0, 2).map(r => r.value);
+  // Mirrors can give translated pages identical titles. Prefer evidence in
+  // the query's vocabulary without hard-coding a language or publisher.
+  const relevance = page => terms.filter(term => page.excerpt.toLowerCase().includes(term)).length;
+  const pages = results.filter(r => r.status === "fulfilled" && r.value.excerpt).map(r => r.value)
+    .sort((a, b) => relevance(b) - relevance(a)).slice(0, 2);
   if (!pages.length) {
     if (results.length && results.every(r => r.status === "rejected")) throw results[0].reason;
     return [];
@@ -115,6 +120,39 @@ async function searchWebsites(query, ids) {
     source: { title: title + " — " + book.title, url: origin + path, provider: "kiwix", library: book.id },
     excerpt,
   }));
+}
+
+async function searchWebsites(query, ids, warnings) {
+  const terms = termsOf(query);
+  if (!terms.length) throw new Error("Enter a topic to search in the selected libraries.");
+  const catalog = await listLibraries();
+  const books = [];
+  for (const id of ids) {
+    const book = catalog.find(entry => entry.id === id);
+    if (book?.searchable) books.push(book);
+    else warnings.push("Website unavailable: " + (book?.title || id) + ". Refresh Library.");
+  }
+  // An empty books.name filter would search the entire catalog.
+  if (!books.length) return [];
+  try {
+    return await searchBooks(books, terms);
+  } catch (error) {
+    // A stale index can make Kiwix reject the whole filtered RSS request.
+    // Isolate only HTTP failures. Never fan out retries on a connection timeout.
+    if (!error.status || books.length === 1) {
+      throw new Error(books.map(b => b.title).join(", ") + ": " + error.message);
+    }
+    const passages = [];
+    for (const book of books) {
+      try {
+        passages.push(...await searchBooks([book], terms));
+      } catch (failure) {
+        if (!failure.status) throw failure;
+        warnings.push(book.title + ": " + failure.message);
+      }
+    }
+    return passages.slice(0, 2);
+  }
 }
 
 async function libraryCatalog() {
@@ -138,16 +176,21 @@ async function searchLibrary(query, ids) {
   const sites = unique.filter(id => !id.startsWith("soma:"));
   const question = query.split("[Attached File:")[0].trim().slice(0, 500);
   if (!question) throw new Error("Enter a topic to search.");
+  const warnings = [];
   const [documents, websites] = await Promise.all([
     projects.length ? searchCollections(question, projects) : [],
-    sites.length ? searchWebsites(question, sites) : [],
+    sites.length ? searchWebsites(question, sites, warnings).catch(error => {
+      warnings.push(error.message);
+      return [];
+    }) : [],
   ]);
   const passages = [...documents, ...websites];
+  if (!passages.length && warnings.length) throw new Error(warnings.join(" "));
   if (!passages.length) throw new Error("No usable passages found in the selected libraries. Try fewer keywords or another collection.");
   const sources = passages.map(({ source }, i) => ({ ...source, index: i + 1 }));
   const context = passages.map(({ heading, excerpt }, i) =>
     "[" + (i + 1) + "] " + (heading || sources[i].title) + "\n" + excerpt).join("\n\n");
-  return { sources, context };
+  return { sources, context, warnings };
 }
 
 module.exports = { listLibraries, libraryCatalog, searchLibrary };

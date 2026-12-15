@@ -273,11 +273,14 @@ if (-not $nodeReady) {
     New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
 
     $ok = Invoke-RichDownload `
-        -Url  "https://nodejs.org/dist/v22.12.0/node-v22.12.0-win-x64.zip" `
+        -Url  "https://nodejs.org/dist/v22.24.0/node-v22.24.0-win-x64.zip" `
         -Dest $nodeZip `
-        -Label "Node.js v22.12.0 LTS (Portable ZIP)"
+        -Label "Node.js v22.24.0 LTS (Portable ZIP)"
 
     if (-not $ok) { Print-Fail "Cannot download Node.js."; Read-Host; exit 1 }
+    if ((Get-FileHash -LiteralPath $nodeZip -Algorithm SHA256).Hash -ne "4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366") {
+        throw "Node.js ZIP checksum mismatch. Setup stopped before extraction."
+    }
 
     Expand-WithProgress -ZipPath $nodeZip -Destination $toolsDir -Label "Node.js"
     Remove-Item $nodeZip -Force
@@ -320,6 +323,12 @@ try {
     exit 1
 }
 
+# Keep the inherited installers available in source. Vision in chat only
+# requires llama.cpp and a matching projector, including on Intel PCs.
+$imageGeneration = $false
+if (-not $imageGeneration) {
+    Print-Step 2 $steps "Skipping standalone image generation"
+} else {
 # ── Step 2: stable-diffusion.cpp GPU Backend (Dynamic Detection) ──────────────
 $hasNvidia = $false
 try {
@@ -596,7 +605,8 @@ if ($hasNvidia) {
     }
 }
 
-# ── Step 3: npm install ───────────────────────────────────────────────────────
+}
+
 Print-Step 3 $steps "Setting up llama.cpp text backends (Vulkan + CPU)"
 & (Join-Path $scriptDir "setup-llama.ps1")
 if (-not $?) {
@@ -611,15 +621,12 @@ if (-not $?) {
     Read-Host; exit 1
 }
 
-Print-Step 5 $steps "Setting up Kokoro ONNX text-to-speech runtime"
-& (Join-Path $scriptDir "setup-tts.ps1")
-if (-not $?) {
-    Print-Fail "Kokoro TTS setup failed."
-    Read-Host; exit 1
-}
+Print-Step 5 $steps "Skipping voice synthesis (disabled in Pepper)"
 
+if (-not $imageGeneration) {
+    Print-Step 6 $steps "Skipping OpenVINO image generation"
+} else {
 $npu = Get-IntelOpenVinoNpu
-
 Print-Step 6 $steps "Setting up portable OpenVINO NPU runtime"
 if ($npu) {
     try {
@@ -632,6 +639,7 @@ if ($npu) {
     }
 } else {
     Print-Info "Compatible Intel AI Boost NPU not detected. Skipping the optional OpenVINO NPU runtime."
+}
 }
 
 Print-Step 7 $steps "Installing frontend dependencies (app/frontend/)"
