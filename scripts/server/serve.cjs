@@ -14,6 +14,7 @@ const { comprehensiveWebSearch } = require("../search/core");
 const { allowLocalRequest, disabledVoiceRoute, disabledImageRoute, onlineQuery } = require("./local-policy.cjs");
 const { libraryCatalog, searchLibrary, lookupSources } = require("../search/library");
 const { openPdf } = require("../search/collections");
+const { personal } = require("../search/personal.cjs");
 const { choiceFor, readChoice, resolveChoice, saveChoice } = require("./model-preference.cjs");
 const { protection, annotateInventory, checkTextFile, publishFile } = require("./model-protection.cjs");
 const { modelFiles, verifyFiles } = require("./model-integrity.cjs");
@@ -6864,6 +6865,9 @@ async function getLlmfitRecommendations(useCase = "chat", limit = 10) {
   }
 }
 
+  if (req.url.startsWith("/api/library/personal")) {
+    return personal.handle(req, res, json, readJsonBody);
+  }
   if (req.url.startsWith("/api/library/pdf/") && req.method === "GET") {
     try {
       const pdf = await openPdf(req.url);
@@ -6888,7 +6892,13 @@ async function getLlmfitRecommendations(useCase = "chat", limit = 10) {
 
   if (["/api/library", "/api/library/soma", "/api/library/kiwix"].includes(req.url) && req.method === "GET") {
     try {
-      return json(res, 200, await libraryCatalog(req.url.split("/")[3]));
+      const provider = req.url.split("/")[3];
+      const catalog = await libraryCatalog(provider);
+      if (!provider) {
+        try { catalog.libraries.push(...(await personal.list(true)).libraries); }
+        catch { catalog.warnings.push("Personal documents are unavailable."); }
+      }
+      return json(res, 200, catalog);
     } catch (err) {
       return json(res, 503, { error: err.message });
     }

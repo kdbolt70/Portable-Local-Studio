@@ -1,4 +1,5 @@
 const { decodeHtml } = require("./content");
+const { personal } = require("./personal.cjs");
 const { listCollections, searchCollections, lookupDocuments } = require("./collections");
 
 // Kiwix is a separate, local-only source. Never pass its links to the web fetcher.
@@ -186,7 +187,8 @@ async function searchLibrary(query, ids) {
   if (ids.some(id => typeof id !== "string")) throw new Error("Invalid library selection.");
   const unique = [...new Set(ids)];
   const projects = unique.filter(id => id.startsWith("soma:")).map(id => id.slice(5));
-  const sites = unique.filter(id => !id.startsWith("soma:"));
+  const mine = unique.filter(id => id.startsWith("personal:"));
+  const sites = unique.filter(id => !id.startsWith("soma:") && !id.startsWith("personal:"));
   const question = query.split("[Attached File:")[0].trim().slice(0, 500);
   if (!question) throw new Error("Enter a topic to search.");
   const warnings = [];
@@ -197,7 +199,10 @@ async function searchLibrary(query, ids) {
       return [];
     }) : [],
   ]);
-  const passages = [...documents, ...websites];
+  const personalHits = mine.length ? await personal.lookup(question, mine, true).catch(() => {
+    throw Error("Personal sources unavailable. Check the selection and document processing status.");
+  }) : [];
+  const passages = [...documents, ...personalHits, ...websites];
   if (!passages.length && warnings.length) throw new Error(warnings.join(" "));
   if (!passages.length) throw new Error("No usable passages found in the selected libraries. Try fewer keywords or another collection.");
   const sources = passages.map(({ source }, i) => ({ ...source, index: i + 1 }));
@@ -216,7 +221,14 @@ async function lookupSources(query, ids, start = 0) {
   const pattern = phrase ? query.trim() : terms.join(" ");
   const page = { start };
   const projects = ids.filter(id => id.startsWith("soma:")).map(id => id.slice(5));
-  const sites = ids.filter(id => !id.startsWith("soma:"));
+  const mine = ids.filter(id => id.startsWith("personal:"));
+  const sites = ids.filter(id => !id.startsWith("soma:") && !id.startsWith("personal:"));
+  if (mine.length && !start) {
+    try {
+      sources.push(...await personal.lookup(pattern, mine));
+      if (sources.length >= 100) warnings.push("Showing the top personal matches. Narrow your search.");
+    } catch { warnings.push("Personal content search unavailable. Check the drive and refresh."); }
+  }
   const [docs, web] = await Promise.allSettled([
     projects.length && !start ? lookupDocuments(pattern, projects, warnings) : [],
     sites.length ? listLibraries().then(books => {

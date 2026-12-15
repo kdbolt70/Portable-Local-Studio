@@ -31,9 +31,10 @@ export default function LibraryPicker({ selected, onChange, onClose, onQuestion 
   // Select all must exclude archives that can be browsed but lack a full-text index.
   const available = books.filter(book => book.searchable).map(book => book.id);
   const missing = selected.filter(id => !available.includes(id));
-  const websites = books.filter(book => book.provider !== "soma")
+  const websites = books.filter(book => book.provider !== "soma" && book.provider !== "personal")
     .sort((a, b) => a.title.localeCompare(b.title));
   const groups = [
+    ["Personal · only documents available to AI", books.filter(book => book.provider === "personal")],
     ["Document collections", books.filter(book => book.provider === "soma")],
     ["Offline websites", websites],
   ];
@@ -69,9 +70,9 @@ export default function LibraryPicker({ selected, onChange, onClose, onQuestion 
                       <input type="checkbox" disabled={!book.searchable} checked={selected.includes(book.id)}
                         onChange={e => onChange(e.target.checked
                           ? [...selected, book.id] : selected.filter(id => id !== book.id))} />
-                      {book.title}{!book.searchable && " (browse only)"}
+                      {book.title}{book.provider === "personal" ? " (" + book.eligible + " available)" : !book.searchable && " (browse only)"}
                     </label>
-                    {!book.searchable && book.provider !== "soma" &&
+                    {!book.searchable && book.provider !== "soma" && book.provider !== "personal" &&
                       <a href={`http://127.0.0.1:15421/content/${book.id}/`} target="_blank" rel="noreferrer">
                         Open {book.title} ↗
                       </a>}

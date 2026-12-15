@@ -3,7 +3,13 @@ export const categories = {
   all: "All content", personal: "My documents", curated: "Knowledge collections", websites: "Offline websites",
 };
 
-export const categoryOf = book => book.provider === "soma" ? book.type : "websites";
+export const categoryOf = book => book.provider === "personal" ? (book.type === "collection" ? "curated" : "personal") :
+  book.provider === "soma" ? book.type : "websites";
+export const statusLabel = { stored: "Stored only", queued: "Processing", ready: "Searchable",
+  ai: "Available to AI", partial: "Searchable · AI incomplete", failed: "Processing failed" };
+export const fileSize = bytes => bytes < 1024 ? bytes + " B" : bytes < 1048576 ?
+  (bytes / 1024).toFixed(1) + " KB" : bytes < 1073741824 ?
+    (bytes / 1048576).toFixed(1) + " MB" : (bytes / 1073741824).toFixed(1) + " GB";
 export const plainQuery = query => query.replace(/^"(.+)"$/, "$1").trim();
 export const count = (n, noun) => n.toLocaleString() + " " + noun + (n === 1 ? "" : "s");
 
@@ -17,6 +23,12 @@ export function siteDetails(book) {
 }
 
 export function librarySource(book, file, hit, query = "") {
+  if (book.provider === "personal") {
+    return { ...hit, id: file.url, url: file.url, title: file.filename, provider: "personal",
+      type: file.ext, library: book.id, document: file,
+      detail: [file.ext.toUpperCase(), fileSize(file.size), statusLabel[file.status],
+        file.groups.length ? count(file.groups.length, "collection") : "Unorganized"].join(" · ") };
+  }
   const pdf = book.provider === "soma";
   const url = file?.url || hit?.url || "http://127.0.0.1:15421/content/" + book.id + "/";
   const matchedText = hit && plainQuery(query);

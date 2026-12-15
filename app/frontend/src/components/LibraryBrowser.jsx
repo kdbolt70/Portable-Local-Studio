@@ -1,8 +1,9 @@
-import { useMemo, useRef, useState } from "react";
+import { PersonalDialog, importDocuments, retryCleanup } from "./PersonalDialog";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Check, ChevronRight, ExternalLink, FolderOpen, Globe, RefreshCw, Search, X } from "lucide-react";
 import { SourceRow } from "./Launcher";
 import { useLibraryNavigation, useLibraryProvider } from "./useLibrary";
-import { categories, categoryOf, count, highlightTerms, librarySource, ordered, plainQuery, searchRows, siteDetails } from "../services/library";
+import { statusLabel, categories, categoryOf, count, highlightTerms, librarySource, ordered, plainQuery, searchRows, siteDetails } from "../services/library";
 import "../styles/library.css";
 
 function Highlight({ text, pattern }) {
@@ -25,16 +26,18 @@ function GroupRow({ book, pattern, enter }) {
   </button>;
 }
 
-function Result({ source, pattern, view, patch, open }) {
+function Result({ manage, source, pattern, view, patch, open }) {
   const extra = source.passages?.slice(1) || [];
   return <div className="library-result">
-    <SourceRow source={source} selected={view.selected === source.id} onOpen={open}>
+    <SourceRow source={source} selected={view.selected === source.id} onOpen={open}
+      processing={source.document?.status === "queued"}>
       <span>
         <strong><Highlight text={source.title} pattern={pattern} /></strong>
         <small><Highlight text={source.detail} pattern={pattern} /></small>
         {source.excerpt && <span className="result-excerpt"><Highlight text={source.excerpt} pattern={pattern} /></span>}
       </span>
     </SourceRow>
+    {source.document && <button className="personal-details" aria-label={"Details for " + source.title} onClick={() => manage(source.document)}>Details</button>}
     {extra.length > 0 && <details open={!!view.expanded[source.id]} onToggle={event => {
       const expanded = event.currentTarget.open;
       if (expanded !== !!view.expanded[source.id]) patch({ expanded: { ...view.expanded, [source.id]: expanded } });
@@ -68,26 +71,45 @@ export default function LibraryBrowser({ visible, lookup, onOpen }) {
   const input = useRef(null);
   const { view, patch, navigate, submit, save, scroll, onScroll } = useLibraryNavigation(lookup, visible);
   const { category, book, query, draft, order } = view;
+  const [personalRevision, setPersonalRevision] = useState(0);
+  const [dialog, setDialog] = useState(null);
+  const [progress, setProgress] = useState(null);
+  const [filter, setFilter] = useState("");
+  const mine = useLibraryProvider("personal", visible, revision + ":" + personalRevision, view);
+  const refresh = (op, id, doc) => {
+    setPersonalRevision(n => n + 1);
+    if (op === "removeGroup") navigate({ category: "curated" });
+    if (op === "create") navigate({ category: "curated", book: id });
+    if (op === "delete") window.dispatchEvent(new CustomEvent("personal-removed", { detail: doc.url }));
+  };
+  useEffect(() => { setFilter(""); }, [book, category]);
   const docs = useLibraryProvider("soma", visible, revision, view);
   const sites = useLibraryProvider("kiwix", visible, revision, view);
   const pattern = useMemo(() => highlightTerms(query), [query]);
   const onlySites = category === "websites";
   const showSites = category === "all" || onlySites;
-  const current = (onlySites ? sites : docs).books.find(item => item.id === book);
-  const available = Object.keys(categories).filter(key => key !== "personal" ||
-    docs.all.some(item => categoryOf(item) === key));
+  const current = [...mine.books, ...docs.books, ...sites.books].find(item => item.id === book);
+  const own = current?.provider === "personal";
+  const showCurated = !onlySites && category !== "personal" && !own;
+  const available = Object.keys(categories);
   const preview = category === "all" && !query;
-  const warnings = [...(!onlySites ? docs.warnings : []), ...(showSites ? sites.warnings : [])];
+  const warnings = [...(!onlySites ? mine.warnings : []), ...(showCurated ? docs.warnings : []), ...(showSites ? sites.warnings : [])];
   const browseOnly = showSites && sites.books.some(item => !item.searchable);
   const partial = warnings.length > 0 || (query && browseOnly && book) || sites.more;
-  const loading = (!onlySites && docs.busy) || (showSites && sites.busy);
+  const loading = (!onlySites && mine.busy) || (showCurated && docs.busy) || (showSites && sites.busy);
 
   const sections = useMemo(() => {
+    const personal = mine.books.filter(b => b.type === "collection");
+    const matches = source => !filter || (filter === "loose" ? !source.document.groups.length :
+      filter.startsWith("ext:") ? source.document.ext === filter.slice(4) : source.document.status === filter);
     if (query) {
+      const ownRows = searchRows(mine.books, mine.sources, query, order, book);
       const documents = searchRows(docs.books, docs.sources, query, order, book);
       const websites = searchRows(sites.books, sites.sources, query, order, book);
       return [
-        ["Knowledge collections", documents.groups, "curated"],
+        ["My collections", ownRows.groups, "curated"],
+        ["My documents", ownRows.sources.filter(matches), "personal"],
+        ["Included with Pepper", documents.groups, "curated"],
         ["Documents", documents.sources],
         ["Offline websites", websites.groups, "websites"],
         ["Articles", websites.sources],
@@ -97,11 +119,14 @@ export default function LibraryBrowser({ visible, lookup, onOpen }) {
     const files = docs.books.filter(item => book || categoryOf(item) === "personal")
       .flatMap(item => item.files.map(file => librarySource(item, file)));
     return [
-      [book ? "Documents" : "My documents", ordered(files, order), "personal"],
-      ["Knowledge collections", book ? [] : ordered(groups, order), "curated"],
+      ["My documents", ordered(mine.books.filter(b => book || b.type === "personal")
+        .flatMap(b => b.files.map(f => librarySource(b, f))).filter(matches), order), "personal"],
+      ["My collections", book ? [] : ordered(personal, order), "curated"],
+      ["Documents", ordered(files, order)],
+      ["Included with Pepper", book ? [] : ordered(groups, order), "curated"],
       ["Offline websites", book ? [] : ordered([...sites.books], order), "websites"],
     ];
-  }, [query, book, order, docs.books, sites.books, docs.sources, sites.sources]);
+  }, [query, book, order, mine.books, mine.sources, filter, docs.books, sites.books, docs.sources, sites.sources]);
 
   function enter(item) {
     navigate({ category: categoryOf(item), book: item.id, parent: save() });
@@ -120,9 +145,20 @@ export default function LibraryBrowser({ visible, lookup, onOpen }) {
   const empty = !sections.some(([, items]) => items.length);
   const siteHome = current && onlySites && librarySource(current);
   return <section hidden={!visible} ref={scroll} onScroll={onScroll} aria-label="Library" className="launcher-scroll discovery">
-    <div className="library-browser">
+    {dialog && <PersonalDialog initial={dialog} catalog={mine.catalog} close={() => setDialog(null)} refresh={refresh}
+      complete={(items, groups, policy) => {
+        if (!own) navigate({ category: "personal" });
+        importDocuments(items, groups, policy, setProgress, refresh);
+      }} />}
+    <div className="library-browser" onDragOver={e => e.preventDefault()} onDrop={e => {
+      e.preventDefault();
+      if (mine.all.length && !progress?.busy && e.dataTransfer.files.length)
+        setDialog({ mode: "review", items: Array.from(e.dataTransfer.files), book: own && book });
+    }}>
       <header>
         <h1>Library</h1>
+        <button className="personal-primary" disabled={!mine.all.length || progress?.busy}
+          onClick={() => setDialog({ mode: "menu", book: own && book })}>+ Add content</button>
         <button title="Refresh Library" aria-label="Refresh Library" onClick={() => setRevision(n => n + 1)}>
           <RefreshCw size={18} />
         </button>
@@ -134,6 +170,7 @@ export default function LibraryBrowser({ visible, lookup, onOpen }) {
       </nav>}
       {book && current && <section className="library-focus">
         <h2>{current.title}</h2>
+        {own && <button className="personal-link" onClick={() => setDialog({ mode: "edit", group: current })}>Manage collection</button>}
         {current.description && <p>{current.description}</p>}
         {siteHome && <p>{siteDetails(current)}</p>}
         {siteHome && <a href={siteHome.url} target="_blank" rel="noreferrer" onClick={() => open(siteHome)}>
@@ -158,6 +195,13 @@ export default function LibraryBrowser({ visible, lookup, onOpen }) {
         </nav> : <button onClick={() => navigate(view.parent || view.browse?.parent || { category })}>
           <ArrowLeft size={16} /> Back
         </button>}
+        {(category === "personal" || own) && <label>Filter
+          <select value={filter} onChange={e => setFilter(e.target.value)}>
+            <option value="">All documents</option><option value="loose">Unorganized</option>
+            {Object.entries(statusLabel).map(([k,v]) => <option key={k} value={k}>{v}</option>)}
+            {[...new Set(mine.books.flatMap(b => b.files.map(f => f.ext)))].sort().map(ext =>
+              <option key={ext} value={"ext:" + ext}>{ext.toUpperCase()}</option>)}
+          </select></label>}
         {(!siteHome || query) && <label>Sort
           <select aria-label="Sort results" value={order} onChange={e => patch({ order: e.target.value })}>
             {query && <option value="relevance">Relevance</option>}
@@ -169,8 +213,20 @@ export default function LibraryBrowser({ visible, lookup, onOpen }) {
         <span>Results for <strong>“{plainQuery(query)}”</strong> in {scope}</span>
         {category !== "all" && <button onClick={() => choose("all")}>Search entire Library <ArrowRight size={15} /></button>}
       </div>}
+      {category === "curated" && !book && !query && <div className="personal-notice">
+        {mine.all.length === 1 && <p>Create a collection to organize related documents and use them together in conversations.</p>}
+        <button disabled={!mine.all.length} onClick={() => setDialog({ mode: "create" })}>+ Create collection</button>
+      </div>}
+      {progress && <div className="personal-notice">
+        <strong role="status">{progress.label}</strong>
+        {!progress.busy && <button onClick={() => setProgress(null)}>Dismiss</button>}
+        {!!progress.messages.length && <details><summary>Import details ({progress.messages.length})</summary>
+          {progress.messages.map((m,i) => <p key={i}>{m}</p>)}</details>}
+      </div>}
+      {mine.catalog.cleanup?.map(d => <p key={d.id} className="library-warning">Removal incomplete for {d.filename}.
+        <button onClick={() => retryCleanup(d.id).then(() => refresh()).catch(err => setProgress({ label: err.message, messages: [] }))}>Retry cleanup</button></p>)}
       <div role="status">
-        {loading && <p className="library-message">{query ? "Searching" : "Loading"} {docs.busy && !onlySites ?
+        {loading && <p className="library-message">{query ? "Searching" : "Loading"} {(docs.busy && showCurated || mine.busy) && !onlySites ?
           (sites.busy && showSites ? "your library" : "documents") : "offline websites"}…</p>}
         {[...new Set(warnings)].map(warning => <p key={warning} className="library-warning">{warning}</p>)}
         {query && browseOnly && <p className="library-message">{book ?
@@ -180,12 +236,13 @@ export default function LibraryBrowser({ visible, lookup, onOpen }) {
         {!loading && empty && !partial && <p className="library-message">{book && !current ? "This source is unavailable. Refresh Library." :
           query ? "No matches in the searchable sources. Try fewer words or a different scope." :
           siteHome ? current.searchable ? "Search this website above or open it to browse its articles." : "Open this website to browse it. Text search is unavailable." :
+          filter ? "No documents match this filter." : category === "personal" ? "Add files or drop them here to start your personal library." :
           book ? "This collection has no documents." : category === "all" ? "Your Library is empty." : "No sources in this category."}</p>}
       </div>
       {sections.map(([title, items, target]) =>
         <Section key={title} title={title} items={items} preview={preview} viewAll={() => choose(target)}
           more={title === "Articles" && sites.more} view={view} patch={patch}
-          render={item => item.url ? <Result key={item.id} {...{ view, patch, pattern, open }} source={item} /> :
+          render={item => item.url ? <Result manage={doc => setDialog({ mode: "detail", doc })} key={item.id} {...{ view, patch, pattern, open }} source={item} /> :
             <GroupRow key={item.id} book={item} pattern={pattern} enter={enter} />} />)}
     </div>
   </section>;

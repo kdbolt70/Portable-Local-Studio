@@ -1270,7 +1270,7 @@ function TextChat({
                         {message.role === "assistant" && Array.isArray(message.webSources) && message.webSources.length > 0 && (
                           <div className="chat-sources">
                             <div className="chat-sources-title">
-                              {["kiwix", "soma"].includes(message.webSources[0]?.provider) ? <Library size={13} /> : <Globe2 size={13} />}
+                              {["kiwix", "soma", "personal"].includes(message.webSources[0]?.provider) ? <Library size={13} /> : <Globe2 size={13} />}
                               <span>Sources</span>
                             </div>
                             {message.webSources.map((source, sourceIndex) => (
@@ -1375,7 +1375,7 @@ function renderInline(text, sources) {
     if (!sources?.length) return part;
     return part.split(/(\[\d+\])/g).map((token, i) => {
       const source = i % 2 && sources.find(s => s.index === Number(token.slice(1, -1)));
-      if (!source || !["kiwix", "soma"].includes(source.provider)) return token;
+      if (!source || !["kiwix", "soma", "personal"].includes(source.provider)) return token;
       return <a key={i} className="markdown-link" href={source.url} title={source.title}
         target="_blank" rel="noreferrer">{token}</a>;
     });

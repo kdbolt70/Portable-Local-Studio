@@ -1,9 +1,9 @@
-import { ArrowRight, ArrowUp, FileText, Library, MessageSquareText, Search } from "lucide-react";
+import { ArrowRight, ArrowUp, FileText, Library, LoaderCircle, MessageSquareText, Search } from "lucide-react";
 import { brand } from "../branding";
 import { chatTitle } from "./Sidebar";
 
-export function SourceRow({ source, onOpen, selected, children }) {
-  const Icon = source.provider === "soma" ? FileText : Library;
+export function SourceRow({ source, onOpen, selected, children, processing = false }) {
+  const Icon = processing ? LoaderCircle : ["soma", "personal"].includes(source.provider) ? FileText : Library;
   return <a className="source-row" href={source.location || source.url} target="_blank" rel="noreferrer"
     aria-current={selected || undefined} onClick={() => onOpen(source)}>
     <Icon aria-hidden="true" />

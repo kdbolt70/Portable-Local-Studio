@@ -1,0 +1,170 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const path = require("node:path");
+const os = require("node:os");
+const { Readable } = require("node:stream");
+const { createHash } = require("node:crypto");
+const { createPersonal } = require("../search/personal.cjs");
+
+async function fixture(t) {
+  const parent = await fs.mkdtemp(path.join(os.tmpdir(), "personal-test-"));
+  const root = path.join(parent,"drive");
+  await fs.mkdir(path.join(root,"Models"), {recursive:true});
+  const calls = [];
+  const rows = new Map();
+  const adapter = {
+    async scan() {
+      calls.push("scan");
+      rows.clear();
+      for (const policy of ["ai","search"]) {
+        const dir = path.join(root,"Data","Personal",policy);
+        for (const name of await fs.readdir(dir)) {
+          const body = await fs.readFile(path.join(dir,name));
+          rows.set(policy+"/"+name, { source_hash:createHash("sha256").update(body).digest("hex"),
+            extraction_status:"ready", chars:body.length, chunks:1, vectors:0, snippet:body.toString() });
+        }
+      }
+    },
+    states: () => rows,
+    async extract() { calls.push("extract"); },
+    async embed() {
+      calls.push("embed");
+      for (const [key,row] of rows) if (key.startsWith("ai/")) row.vectors = 1;
+    },
+    // Deliberately return out-of-scope candidates to exercise the final gate.
+    async search() { return [...rows].map(([key,row]) => ({virtualPath:"soma://"+key,snippet:row.snippet})); },
+    async clearCache() { calls.push("clear"); },
+    async clean() { calls.push("clean"); },
+  };
+  const api = createPersonal(root,()=>adapter);
+  const add = (data,policy="stored",groups=[],filename="manual.txt") =>
+    api.upload(Readable.from([Buffer.from(data)]),{filename,groups,policy},Buffer.byteLength(data));
+  const group = async title => (await api.change({op:"create",title})).id;
+  t.after(async () => {
+    await api.drain();
+    await fs.rm(parent,{recursive:true,force:true});
+  });
+  return { root,api,adapter,add,group,calls,rows };
+}
+
+test("one copy across names and collections, no silent policy upgrade or overwrite", async t => {
+  const {api,group,add,calls} = await fixture(t);
+  const a = await group("Equipment"), b = await group("Cabin");
+  const original = await add("one","stored",[a]);
+  const duplicate = await add("one","ai",[b],"duplicate.txt");
+  const other = await add("two");
+  await api.drain();
+  assert.equal(original.id,duplicate.id);
+  assert.equal(duplicate.policy,"stored");
+  assert.notEqual(other.id,original.id);
+  const files = (await api.list()).libraries[0].files;
+  assert.equal(files.length,2);
+  assert.deepEqual(new Set(files.find(f => f.id===original.id).groups),new Set([a,b]));
+  await api.change({op:"edit",id:a,title:"Renamed",docs:[other.id]});
+  await api.change({op:"removeGroup",id:b});
+  assert.equal((await api.list()).libraries[0].files.length,2);
+  assert.equal((await api.list()).libraries[1].files[0].id,other.id);
+  assert.deepEqual(calls,[]);
+});
+
+test("stored, lexical and AI access stay distinct across selections and deletion", async t => {
+  const {api,group,add,rows,calls} = await fixture(t);
+  const a = await group("A"), b = await group("B");
+  await add("sensitive","stored",[a]);
+  await add("keyword","search",[a]);
+  const ai = await add("permitted","ai",[a,b]);
+  await add("elsewhere","ai",[b]);
+  await api.drain();
+  assert.equal(rows.size,3);
+  assert.deepEqual((await api.lookup("x",[a])).map(h=>h.excerpt).sort(),["keyword","permitted"]);
+  assert.deepEqual((await api.lookup("x",[a],true)).map(h=>h.excerpt),["permitted"]);
+  assert.equal((await api.lookup("x",[a,b],true)).length,2);
+  await api.change({op:"assign",id:ai.id,groups:[b]});
+  await assert.rejects(api.lookup("x",[a],true));
+  assert.deepEqual(calls,["scan","embed"]);
+  await api.change({op:"delete",id:ai.id});
+  assert.equal((await api.lookup("x",[b],true)).length,1);
+  await api.drain();
+  assert.equal(rows.size,2);
+  assert.ok(calls.includes("clear"));
+  assert.equal((await api.list()).cleanup.length,0);
+});
+
+test("failed processing preserves the original and supports retry without chat", async t => {
+  const {api,adapter,add,calls} = await fixture(t);
+  const scan = adapter.scan;
+  adapter.scan = async () => { throw Error("unavailable"); };
+  const {id} = await add("test","search");
+  await api.drain();
+  assert.equal((await api.list()).libraries[0].files[0].status,"failed");
+  adapter.scan = scan;
+  await api.change({op:"retry",id});
+  await api.drain();
+  assert.equal((await api.list()).libraries[0].files[0].status,"ready");
+  assert.deepEqual(calls,["scan"]);
+});
+
+test("unsafe or interrupted files never publish, opaque files remain stored only", async t => {
+  const {api,add,calls} = await fixture(t);
+  for (const name of ["../other.txt","run.exe","script.bat","payload.docm","CON.txt"])
+    await assert.rejects(add("test","search",[],name));
+  await assert.rejects(api.upload(Readable.from([Buffer.from("abc")]),{filename:"a.txt",policy:"stored"},10));
+  await assert.rejects(add("invalid","stored",["soma:curated"]));
+  assert.equal((await api.list()).libraries[0].files.length,0);
+  for (const [data,name] of [["jpeg","photo.jpg"],["","empty.txt"],["bad","invalid.pdf"]])
+    assert.equal((await add(data,"ai",[],name)).policy,"stored");
+  await api.drain();
+  assert.deepEqual(calls,[]);
+});
+
+test("portable catalog still resolves original bytes after restart and directory relocation", async t => {
+  const {root,api,add} = await fixture(t);
+  const {id} = await add("original");
+  await api.drain();
+  const moved = root+"-relocated";
+  await fs.rename(root,moved);
+  const reopened = createPersonal(moved);
+  const doc = (await reopened.list()).libraries[0].files[0];
+  assert.equal(doc.url,"/api/library/personal/file/"+id);
+  assert.equal(await fs.readFile(path.join(moved,"Data/Personal/stored",id+".txt"),"utf8"),"original");
+  await reopened.drain();
+  await fs.rename(moved,root);
+});
+
+test("selected personal collections produce local chat citations and lexical excerpts only", async t => {
+  const {api,group,add} = await fixture(t);
+  const {personal} = require("../search/personal.cjs");
+  const {searchLibrary,lookupSources} = require("../search/library");
+  t.mock.method(personal,"lookup",api.lookup);
+  t.mock.method(global,"fetch",async () => assert.fail("Unexpected HTTP request"));
+  const id = await group("Manuals");
+  await add("readable","search",[id]);
+  const shared = await add("citation","ai",[id]);
+  await add("private","stored",[id]);
+  await api.drain();
+  const result = await searchLibrary("term",[id,"personal:all"]);
+  assert.equal(result.sources.length,1);
+  assert.equal(result.sources[0].url,"/api/library/personal/file/"+shared.id);
+  assert.match(result.context,/citation/);
+  assert.doesNotMatch(result.context,/private|readable/);
+  const lexical = await lookupSources("term",[id]);
+  assert.deepEqual(lexical.sources.map(h=>h.excerpt).sort(),["citation","readable"]);
+  await api.change({op:"removeGroup",id});
+  await assert.rejects(searchLibrary("term",[id]));
+});
+
+test("partial deletion remains hidden, reports failure and can resume", async t => {
+  const {api,adapter,add} = await fixture(t);
+  const {id} = await add("test","search");
+  await api.drain();
+  adapter.clean = async () => {throw Error("interrupted");};
+  await api.change({op:"delete",id});
+  await api.drain();
+  assert.equal((await api.list()).cleanup[0].id,id);
+  assert.equal((await api.list()).libraries[0].files.length,0);
+  adapter.clean = async () => {};
+  await api.change({op:"delete",id});
+  await api.drain();
+  assert.equal((await api.list()).cleanup.length,0);
+});

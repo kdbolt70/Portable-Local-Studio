@@ -68,6 +68,13 @@
   color: var(--md-sys-color-on-primary-container);
 }
 .library-result + .library-result { border-top: 1px solid var(--border-color); }
+@media (prefers-reduced-motion: no-preference) {
+  /* Rotate the arc inside the existing file icon tile so the row stays still. */
+  .library-result .lucide-loader-circle path {
+    transform-origin: center;
+    animation: spin 1s linear infinite;
+  }
+}
 .library-result details { margin: 0 42px 16px 69px; font-size: .86rem; }
 .library-result summary { color: var(--accent); cursor: pointer; }
 .library-result p, .result-excerpt { display: block; margin-top: 8px; line-height: 1.55; }
@@ -93,4 +100,56 @@
   .library-group-row .library-count { grid-column: 2; }
   .library-group-row:has(.library-count) svg:last-child { grid-column: 3; grid-row: 1 / 3; }
   .library-result details { margin-inline: 12px; }
+}
+
+.discovery .library-browser > header h1 { margin-right: auto; }
+.discovery .personal-primary, .discovery .personal-primary:hover:not(.lookup-submit) {
+  background: var(--action); color: var(--action-ink); font-weight: 600;
+  border-radius: 12px; padding: 10px 15px;
+}
+.discovery .personal-primary:hover { filter: brightness(1.08); }
+.discovery button:disabled { opacity: .55; cursor: default; }
+.library-result:has(.personal-details) { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; }
+.library-result:has(.personal-details) details { grid-column: 1 / -1; }
+.discovery :is(.personal-details,.personal-link,.personal-notice button) { color: var(--accent); font-weight: 600; }
+.personal-notice { padding: 12px 16px; border: 1px solid var(--border-color); border-radius: 14px; font-size: .9rem; }
+.discovery .personal-notice button { display: inline-flex; padding: 6px 10px; }
+.personal-notice strong { margin-right: 10px; }
+.discovery .library-controls select { max-width: min(205px, 65vw); }
+.discovery .library-controls:has(label + label) .library-filters { flex-basis: 100%; }
+.discovery .library-controls:has(label + label) label { margin-left: 0; }
+.discovery .library-controls:has(label + label) label:last-child { margin-left: auto; }
+.personal-notice details { max-height: 12rem; overflow: auto; }
+.personal-dialog {
+  margin: auto; padding: 24px; border-radius: 22px; width: min(510px, 94vw); max-height: 90dvh;
+  color: var(--md-sys-color-on-surface); background: var(--md-sys-color-surface);
+  border: 1px solid var(--border-color); overflow-wrap: anywhere; font-size: .94rem;
+}
+.personal-dialog[open] { display: flex; flex-direction: column; gap: 16px; }
+.personal-dialog > * { flex-shrink: 0; }
+.personal-dialog::backdrop { background: color-mix(in srgb, var(--md-sys-color-scrim, CanvasText) 42%, transparent); }
+.personal-dialog :is(header,footer,button,a,label,.personal-inline,.personal-file) { display: flex; align-items: center; gap: 9px; }
+.personal-dialog header,.personal-file { justify-content: space-between; }
+.personal-dialog footer { justify-content: flex-end; padding-top: 12px; border-top: 1px solid var(--border-color); }
+.personal-dialog h2 { font-size: 1.3rem; margin: 0; outline: none; }
+.personal-dialog h3 { font-size: .95rem; margin: 0 0 5px; }
+.personal-dialog small { display: block; line-height: 1.5; color: var(--md-sys-color-on-surface-variant); font-size: .84rem; }
+.personal-dialog button,.personal-dialog a { padding: 9px; border-radius: 10px; border: none; background: transparent; color: var(--accent); font-weight: 600; }
+.personal-dialog :is(button,input,textarea) { font-family: inherit; }
+.personal-dialog label { padding: 7px 0; cursor: pointer; }
+.personal-dialog :is(input,textarea) { accent-color: var(--accent); color: inherit; font-size: inherit; }
+.personal-dialog .personal-field { align-items: stretch; flex-direction: column; }
+.personal-dialog .personal-field :is(input,textarea), .personal-dialog .personal-inline input, .personal-dialog input[type=search] {
+  min-width: 0; padding: 10px; border-radius: 10px; background: var(--sidebar-bg); border: 1px solid var(--border-color);
+}
+.personal-dialog .personal-inline { flex-wrap: wrap; }
+.personal-list { max-height: 24vh; overflow: auto; }
+.personal-file { padding: 7px 0; border-bottom: 1px solid var(--border-color); }
+.personal-drop { border: 1px dashed var(--accent); border-radius: 14px; display: grid; justify-items: center; padding: 18px; }
+.personal-drop button { font-size: 1rem; }
+@media (max-width: 480px) {
+  .personal-dialog { padding: 16px; }
+  .discovery .library-browser > header { gap: 3px; flex-wrap: wrap; }
+  .discovery .personal-primary { padding: 9px; }
+  .discovery .personal-details { padding: 8px; }
 }

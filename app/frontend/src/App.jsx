@@ -84,6 +84,11 @@ function App() {
   const [newChat, setNewChat] = useState(0);
   const [lookup, setLookup] = useState(null);
   const [recentSources, setRecentSources] = useState([]);
+  useEffect(() => {
+    const remove = event => setRecentSources(prev => prev.filter(row => row.url !== event.detail));
+    window.addEventListener("personal-removed", remove);
+    return () => window.removeEventListener("personal-removed", remove);
+  }, []);
   const openLibrary = query => {
     if (query !== undefined) setLookup({ query });
     setActiveTab("library");
