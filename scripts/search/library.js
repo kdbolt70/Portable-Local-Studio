@@ -193,7 +193,7 @@ async function searchLibrary(query, ids) {
   if (!question) throw new Error("Enter a topic to search.");
   const warnings = [];
   const [documents, websites] = await Promise.all([
-    projects.length ? searchCollections(question, projects) : [],
+    projects.length ? searchCollections(question, projects, warnings) : [],
     sites.length ? searchWebsites(question, sites, warnings).catch(error => {
       warnings.push(error.message);
       return [];

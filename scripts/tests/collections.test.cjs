@@ -45,6 +45,8 @@ async function fixture(t) {
     const body = JSON.parse(options.body);
     if (["project.list", "status"].includes(body.command)) return Response.json({ success: true, data: { projects: mock.projects } });
     mock.calls.push(body);
+    if (mock.noHybrid && body.command === "search.hybrid") return Response.json({ success: false });
+    if (mock.malformedHybrid && body.command === "search.hybrid") return Response.json({ success: true, data: {} });
     return Response.json({ success: true, data: { results: mock.hits || [mock.hit] } });
   });
   return mock;
@@ -53,6 +55,7 @@ async function fixture(t) {
 test("selected projects and websites share one citation sequence and only approved PDFs open", async t => {
   const m = await fixture(t);
   const result = await searchLibrary("Water [Attached File: private]", ["wiki", "soma:guide", "soma:guide"]);
+  assert.deepEqual(m.calls.map(c => c.command), ["search.hybrid"]);
   assert.deepEqual(m.calls.map(c => [c.options.project, c.args]), [[["guide"], ["Water"]]]);
   assert.deepEqual(result.sources.map(s => [s.index, s.provider]), [[1, "soma"], [2, "kiwix"]]);
   assert.match(result.context, /\[1\] Collection: Guide\nDocument: Book.*Evidence.*\[2\] Water/s);
@@ -65,11 +68,37 @@ test("selected projects and websites share one citation sequence and only approv
   await assert.rejects(searchLibrary("Water", ["soma:guide"]), /changed/);
 });
 
+test("hybrid search falls back to vector search within the same selected project", async t => {
+  const m = await fixture(t);
+  m.noHybrid = true;
+  const result = await searchLibrary("Water", ["soma:guide"]);
+  assert.deepEqual(m.calls.map(c => c.command), ["search.hybrid", "search.vector"]);
+  assert.deepEqual(m.calls[0].options, m.calls[1].options);
+  assert.deepEqual(m.calls[1].options.project, ["guide"]);
+  assert.equal(result.sources.length, 1);
+  assert.match(result.warnings[0], /Used semantic search/);
+});
+
+test("an invalid hybrid response triggers fallback while an empty result does not", async t => {
+  const m = await fixture(t);
+  m.malformedHybrid = true;
+  const recovered = await searchLibrary("Water", ["soma:guide"]);
+  assert.equal(recovered.sources.length, 1);
+  assert.deepEqual(m.calls.map(c => c.command), ["search.hybrid", "search.vector"]);
+
+  m.calls.length = 0;
+  m.malformedHybrid = false;
+  m.hits = [];
+  await assert.rejects(searchLibrary("Water", ["soma:guide"]), /No usable passages/);
+  assert.deepEqual(m.calls.map(c => c.command), ["search.hybrid"]);
+});
+
 test("unregistered, duplicate, stale and out-of-scope results fail closed", async t => {
   const m = await fixture(t);
   await assert.rejects(searchLibrary("Water", ["soma:test"]), /unavailable/);
   m.hit.virtualPath = "soma://test/book.pdf";
   await assert.rejects(searchLibrary("Water", ["soma:guide"]), /Unexpected/);
+  assert.deepEqual(m.calls.map(c => c.command), ["search.hybrid"]);
   m.projects.push(m.projects[0]);
   await assert.rejects(searchLibrary("Water", ["soma:guide"]), /unavailable/);
   m.projects.pop();

@@ -178,16 +178,27 @@ async function lookupDocuments(query, ids, warnings) {
   return [...grouped.values()];
 }
 
-async function searchCollections(query, ids) {
+async function searchCollections(query, ids, warnings) {
   const { entries } = await collections(ids);
   const passages = [];
   // Give every selected project a chance, even if another dominates the ranking.
   for (const entry of entries) {
     const { root, manifest } = entry;
     const id = manifest.id;
-    const { results } = await soma("search.vector", [query], {
+    const options = {
       project: [id], limit: ids.length > 2 ? 1 : 2, format: "json", full: true,
-    });
+    };
+    // Keep each collection's citation budget. If SOMA cannot complete the
+    // hybrid query, retry with the same collection scope and vector search.
+    let results;
+    try {
+      ({ results } = await soma("search.hybrid", [query], options));
+      if (!Array.isArray(results)) throw new Error("Invalid hybrid search results.");
+    } catch {
+      ({ results } = await soma("search.vector", [query], options));
+      if (!Array.isArray(results)) throw new Error("Invalid vector search results.");
+      warnings.push("Hybrid search was unavailable for " + manifest.name + ". Used semantic search.");
+    }
     for (const hit of results) {
       const file = matchedFile(hit, entry);
       try {
