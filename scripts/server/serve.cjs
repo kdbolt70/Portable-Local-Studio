@@ -17,6 +17,7 @@ const { openPdf } = require("../search/collections");
 const { choiceFor, readChoice, resolveChoice, saveChoice } = require("./model-preference.cjs");
 const { protection, annotateInventory, checkTextFile, publishFile } = require("./model-protection.cjs");
 const { modelFiles, verifyFiles } = require("./model-integrity.cjs");
+const { eligibility, checkSelection } = require("./model-eligibility.cjs");
 const { loadCatalog, describeModel, resolveFeatures } = require("./model-catalog.cjs");
 const { detectModelKindCached } = require("./model-kind.cjs");
 
@@ -4139,16 +4140,23 @@ const LLAMA_CPP_UNSUPPORTED_ARCHITECTURES = {
   mllama: "Llama 3.2 Vision (mllama) is not supported by llama.cpp, so no backend update can load it. Use a llama.cpp-supported vision model instead (for example Qwen2.5-VL, Gemma 3, or Llava) together with its mmproj file.",
 };
 
-function getLlmFeatures(filename, settings) {
-  const models = getLlmModels();
-  const selected = models.find(m => m.filename === filename);
-  if (!selected || selected.isProjector) throw new Error("Select an available text model, not a projector.");
-  if (selected.linkedFrom) throw new Error("Import the original GGUF onto the Pepper drive before loading it.");
-  const features = resolveFeatures(selected, models, settings.mmproj);
-  const architecture = selected.metadata?.architecture.toLowerCase() || "";
-  if (LLAMA_CPP_UNSUPPORTED_ARCHITECTURES[architecture]) {
-    throw new Error(`${filename}: ${LLAMA_CPP_UNSUPPORTED_ARCHITECTURES[architecture]}`);
+function modelInventory(catalog, requested) {
+  const models = getLlmModels(catalog);
+  const policy = protection(catalog);
+  annotateInventory(models, policy);
+  for (const model of models) {
+    const projector = !model.isProjector && resolveFeatures(model, models, requested).projector;
+    model.visionAvailable = Boolean(projector);
+    model.eligibility = eligibility(model, !policy.warning, projector);
   }
+  return { models, policy };
+}
+
+function getLlmFeatures(filename, settings, benchmark = false) {
+  const { models } = modelInventory(loadCatalog(LLM_MODELS), settings.mmproj);
+  const selected = models.find(m => m.filename === filename);
+  checkSelection(selected, settings, benchmark);
+  const features = resolveFeatures(selected, models, settings.mmproj);
   return { ...features, choice: choiceFor(selected), displayName: selected.catalog?.name || selected.metadata?.name };
 }
 
@@ -6050,12 +6058,9 @@ const server = http.createServer(async (req, res) => {
 
   if (req.url === "/api/llm/models" && req.method === "GET") {
     const catalog = loadCatalog(LLM_MODELS);
-    const models = getLlmModels(catalog);
-    const policy = protection(catalog);
-    annotateInventory(models, policy);
+    const { models, policy } = modelInventory(catalog);
     for (const model of models) {
       if (model.isProjector) continue;
-      model.visionAvailable = Boolean(resolveFeatures(model, models).projector);
       model.files = modelFiles(model, models, catalog);
     }
     const preference = resolveChoice(readChoice(modelPreference), models);
@@ -6138,7 +6143,7 @@ const server = http.createServer(async (req, res) => {
       await killLlm();
       if (model && req.url.endsWith("?manual=1")) {
         const choice = readChoice(modelPreference);
-        if (choice && resolveChoice(choice, getLlmModels())?.filename === model) {
+        if (choice && resolveChoice(choice, modelInventory(loadCatalog(LLM_MODELS)).models)?.filename === model) {
           return saveChoice(modelPreference, { ...choice, unloaded: true });
         }
       }
@@ -6154,7 +6159,7 @@ const server = http.createServer(async (req, res) => {
       const result = await runExclusiveLlmOperation(() => benchmarkLlmModel(body));
       return json(res, 200, result);
     } catch (err) {
-      return json(res, 500, { ok: false, error: err.message || String(err) });
+      return json(res, jsonErrorStatus(err), { ok: false, error: err.message || String(err) });
     }
   }
 
@@ -6697,7 +6702,7 @@ async function benchmarkLlmBackend(model, backend, baseSettings = {}) {
     contextSize: Math.min(2048, Number(baseSettings.contextSize) || 2048),
     gpuLayers: Number.isFinite(Number(baseSettings.gpuLayers)) ? Number(baseSettings.gpuLayers) : -1,
     enableThinking: false,
-  }, backend, getLlmFeatures(model, baseSettings));
+  }, backend, getLlmFeatures(model, baseSettings, true));
 
   const result = await requestJson(`http://127.0.0.1:${PORT_LLM}/v1/chat/completions`, {
     model: llmSettings.model || "local-model",
@@ -6733,6 +6738,7 @@ async function benchmarkLlmModel(settings = {}) {
     throw new Error("Select a downloaded GGUF text model before benchmarking.");
   }
 
+  getLlmFeatures(filename, settings, true);
   const previous = {
     ready: llmReady,
     model: llmSettings.model,

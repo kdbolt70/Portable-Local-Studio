@@ -1,7 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
-const { resolveFeatures } = require("./model-catalog.cjs");
+const { fingerprint, rememberDigest, resolveFeatures } = require("./model-catalog.cjs");
 
 // The verification reference survives a timestamp change. It must never be
 // used to restore capabilities or silently substitute a different projector.
@@ -32,7 +32,7 @@ function modelFiles(model, models, catalog) {
 function snapshot(file) {
   const stat = fs.lstatSync(file);
   if (!stat.isFile()) throw Error("Only regular local files can be checked.");
-  return [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
+  return fingerprint(stat);
 }
 
 async function verifyFiles(dir, files, signal, report) {
@@ -67,6 +67,11 @@ async function verifyFiles(dir, files, signal, report) {
   // projector is being read invalidates the result for the pair.
   for (const [file, before] of snapshots) {
     if (snapshot(file) !== before) throw Error("File changed during verification. Refresh and retry.");
+  }
+  for (const item of results) {
+    if (!item.actual || !item.expected) continue;
+    const file = path.join(dir, item.filename);
+    rememberDigest(file, snapshots.get(file), item.actual);
   }
   return results;
 }

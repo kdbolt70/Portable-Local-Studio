@@ -8,6 +8,7 @@ import {
   getLlmStats,
   getLlmStatus,
   benchmarkLlm,
+  getTextInventory,
   startLlm,
   stopLlm,
   downloadBackend,
@@ -484,7 +485,14 @@ function Settings({
     }
     setBenchmarkBusy(true);
     try {
+      const inventory = await getTextInventory();
+      const policy = inventory.models.find(item => item.filename === model)?.eligibility;
+      if (!policy?.manual) throw Error(policy?.reason || "Refresh your models and try again.");
+      if (policy.warning && !await showConfirm({
+        title: "Benchmark this model?", message: policy.warning, confirmLabel: "Run benchmark", danger: true,
+      })) return;
       const result = await benchmarkLlm(model, {
+        manualBenchmark: true, reviewedWarning: policy.warning,
         contextSize: Math.min(2048, Number(pendingTextSettings?.contextSize) || 2048),
         gpuLayers: pendingTextSettings?.gpuLayers ?? -1,
         includeCpu: true,

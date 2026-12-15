@@ -85,7 +85,7 @@ const cache = new Map();
 function detectModelKindCached(filePath) {
   try {
     const stats = fs.statSync(filePath);
-    const key = `${filePath}:${stats.size}:${stats.mtimeMs}`;
+    const key = `${filePath}:${stats.size}:${stats.mtimeMs}:${stats.ctimeMs}:${stats.ino}`;
     if (!cache.has(key)) {
       const result = detectModelKind(filePath);
       // A copy operation can hold an exclusive lock even at the final size.

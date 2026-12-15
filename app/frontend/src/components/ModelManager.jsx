@@ -1027,6 +1027,7 @@ function ModelManager({
       const cores = textSettings?.threads || specs?.cpu_cores_physical || 4;
       const context = textSettings?.contextSize ?? 0;
       const result = await loadSelection(startLlm, modelId, {
+        reviewedWarning: getLocalModelInfo(modelId)?.eligibility?.warning,
         ...textSettings,
         threads: cores,
         contextSize: context,
@@ -1098,9 +1099,9 @@ function ModelManager({
 
   const handleLoadModel = async (modelId) => {
     const model = getLocalModelInfo(modelId);
-    if (model?.catalog?.status === "restricted" && !await showConfirm({
+    if (model?.eligibility?.warning && !await showConfirm({
       title: "Load " + modelName(model) + "?",
-      message: model.catalog.description || "This model is restricted to testing.",
+      message: model.eligibility.warning,
       confirmLabel: "Load model", danger: true,
     })) return;
     if (blockLoadIfOtherRuntimeActive(modelId, activeModelType)) {
@@ -1957,12 +1958,12 @@ function ModelManager({
                           {text && publisher(model) && <span className="inventory-publisher">{publisher(model)}</span>}
                           {text && !isActive && lastUsed === filename && <span className="inventory-badge">Last used</span>}
                           {isActive && <span className="models-loaded-tag">Loaded</span>}
-                          {model.catalog?.status === "restricted" && <span className="inventory-restricted">Restricted</span>}
+                          {model.eligibility?.label && <span className="inventory-restricted">{model.eligibility.label}</span>}
                         </div>
                         {text && model.linkedFrom && <p className="inventory-restricted">
                           {protectedFile ? "Restore the original model on the Pepper drive." : "Remove this link, then import the original file."}
                         </p>}
-                        {model.changed && !model.missing && !model.linkedFrom && <p className="inventory-restricted">File details changed. Verify integrity before loading.</p>}
+                        {!model.missing && !model.linkedFrom && (model.eligibility?.reason || model.changed) && <p className="inventory-restricted">{model.eligibility.reason || model.eligibility.warning}</p>}
                         {text && model.catalog?.description && <p className="inventory-description">{model.catalog.description}</p>}
                         <div className="inventory-facts">
                           {text && modelBadges(model).map(badge => <span key={badge} className="inventory-badge">{badge}</span>)}
@@ -1997,7 +1998,7 @@ function ModelManager({
                             type="button"
                             className="btn"
                             onClick={() => handleLoadModel(filename)}
-                            disabled={isBusy || model.missing || (text && !!model.linkedFrom) || Boolean(belongsIn)}
+                            disabled={isBusy || model.missing || (text && (model.eligibility?.manual === false || !!model.linkedFrom)) || Boolean(belongsIn)}
                             aria-label={`Load ${info.title}`}
                           >
                             {isLoadingThis && <Loader2 size={14} className="models-spin" aria-hidden="true" />}
@@ -2235,7 +2236,7 @@ function ModelManager({
       </div>
 
       {details && activeTab === "models" && (
-        <ModelDetails model={details} onClose={() => setDetails(null)}
+        <ModelDetails model={getLocalModelInfo(details.filename) || details} onVerified={fetchModels} onClose={() => setDetails(null)}
           runtime={backendInfo.contextModel === details.filename && activeLlmModel === details.filename ? backendInfo : null} />
       )}
 

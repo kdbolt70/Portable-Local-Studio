@@ -17,7 +17,7 @@ function Fact({ label, children }) {
   return <div><dt>{label}</dt><dd>{children || "Unknown"}</dd></div>;
 }
 
-function FileCheck({ model, files }) {
+function FileCheck({ model, files, onVerified }) {
   const request = useRef(null);
   const [progress, setProgress] = useState(null);
   const [results, setResults] = useState([]);
@@ -33,7 +33,10 @@ function FileCheck({ model, files }) {
     setProgress({ bytes: 0 });
     try {
       const checked = await verifyModel(model.filename, controller.signal, setProgress);
-      if (!controller.signal.aborted) setResults(checked);
+      if (!controller.signal.aborted) {
+        setResults(checked);
+        await onVerified();
+      }
     } catch (error) {
       setMessage(controller.signal.aborted ? "Check cancelled." : error.message);
     } finally {
@@ -72,7 +75,7 @@ function FileCheck({ model, files }) {
   );
 }
 
-export default function ModelDetails({ model, runtime, onClose }) {
+export default function ModelDetails({ model, runtime, onClose, onVerified }) {
   const dialog = useRef(null);
   const meta = model.metadata || {};
   const record = model.catalog;
@@ -100,10 +103,11 @@ export default function ModelDetails({ model, runtime, onClose }) {
       </header>
       <div className="model-details-scroll">
         {model.missing && <p className="model-check-alert">File unavailable. Restore the original file and refresh My models.</p>}
-        {record?.description && <p className={record.status === "restricted" ? "model-check-alert" : ""}>
-          {record.status === "restricted" && <strong>Restricted · </strong>}{record.description}
-        </p>}
-        {!model.missing && !record && files[0].expected && <p className="model-check-alert">File details changed since deployment. Verify integrity before loading.</p>}
+        {model.eligibility?.warning ? <p className="model-check-alert">
+          <strong>{model.eligibility.label} &middot; </strong>{model.eligibility.warning}
+        </p> : record?.description && <p>{record.description}</p>}
+        {!model.missing && model.eligibility?.reason && <p className="model-check-alert">{model.eligibility.reason}</p>}
+        {model.identity === "verified" && <p>Checksum verified for this Studio session.</p>}
         <section>
           <h3>Capabilities</h3>
           <dl className="model-capabilities">
@@ -147,7 +151,7 @@ export default function ModelDetails({ model, runtime, onClose }) {
             <Fact label="License">{source?.license || (record ? "Pending review" : "Unknown")}</Fact>
           </dl>
         </section>
-        <FileCheck model={model} files={files} />
+        <FileCheck model={model} files={files} onVerified={onVerified} />
         <details>
           <summary>Technical details</summary>
           <dl>
@@ -157,7 +161,7 @@ export default function ModelDetails({ model, runtime, onClose }) {
             <Fact label="Tensors">{meta.tensors?.toLocaleString()}</Fact>
             {meta.fileType != null && <Fact label="GGUF file type">{String(meta.fileType)}</Fact>}
             {record && <Fact label="Catalog ID">{record.id}</Fact>}
-            {record && <Fact label="Review status">{record.status}</Fact>}
+            {record && <Fact label="Review status">{model.eligibility?.label || record.status}</Fact>}
           </dl>
           {files.map((file, i) => <div key={i}>
             <p>{i ? "Projector file" : "Model file"}</p><code>{file.filename || "Missing"}</code>

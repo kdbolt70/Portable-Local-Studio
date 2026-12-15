@@ -63,13 +63,13 @@ export default function ChatModelPicker({ models, active, lastUsed, busy, onSele
           {models.map(model => {
             const loaded = active === model.filename;
             const previous = !active && lastUsed === model.filename;
-            const restricted = model.catalog?.status === "restricted";
+            const label = model.eligibility?.label;
             return (
               <button key={model.filename} type="button" data-choice="" data-last-used={previous || undefined} aria-pressed={loaded}
                 disabled={model.missing} title={model.filename} onClick={() => select(model.filename)}>
                 <span className="chat-model-choice-title">
                   <strong>{modelName(model)}</strong>
-                  {restricted && <span className="chat-model-warning">Restricted</span>}
+                  {label && <span className="chat-model-warning">{label}</span>}
                   {previous && <span className="inventory-badge">Last used</span>}
                   {loaded && <span className="chat-model-menu-badge">Loaded</span>}
                 </span>

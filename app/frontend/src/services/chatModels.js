@@ -26,7 +26,7 @@ export function inventoryGroups(models, search) {
   for (const model of models) {
     if (model.isProjector) continue;
     const fields = [modelName(model), publisher(model), model.filename, model.catalog?.description,
-      model.catalog?.status, model.metadata?.quantization, ...modelBadges(model)];
+      model.eligibility?.label, model.catalog?.status, model.metadata?.quantization, ...modelBadges(model)];
     if (query && !fields.some(field => String(field || "").toLowerCase().includes(query))) continue;
     (model.packaged || model.catalog?.included === true ? included : extra).push(model);
   }
@@ -35,9 +35,7 @@ export function inventoryGroups(models, search) {
 
 export function switchWarnings(model, { images, tokens, contextSize }) {
   const warnings = [];
-  if (model.catalog?.status === "restricted") {
-    warnings.push(model.catalog.description || "This model is restricted to testing.");
-  }
+  if (model.eligibility?.warning) warnings.push(model.eligibility.warning);
   if (images && !model.visionAvailable) {
     warnings.push("This model can only read the text in this chat. Images will stay in the thread. Remove unsent images or choose an image-capable model before sending.");
   }

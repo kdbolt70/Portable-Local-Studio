@@ -65,3 +65,68 @@ test("malformed lengths fail without allocating the declared string", () => {
   assert.throws(() => readGguf(file), /Excessive/);
   assert.equal(resolveFeatures(describe(file), []).supportsThinking, false);
 });
+
+const { eligibility, checkSelection } = require("../server/model-eligibility.cjs");
+const { verifyFiles, modelFiles } = require("../server/model-integrity.cjs");
+
+test("a stale review warning survives drift, verification restores identity, and replacements lose it", async () => {
+  const file = gguf("test-only.gguf", "llama", "test");
+  const bytes = fs.readFileSync(file);
+  const entry = { file: "TEST-ONLY.gguf", name: "Example", id: "example", included: true,
+    status: "restricted", description: "Review stability", capabilities: { chat: "verified" },
+    sizeBytes: bytes.length, mtimeMs: 1, sha256: require("node:crypto").createHash("sha256").update(bytes).digest("hex") };
+  const save = () => fs.writeFileSync(path.join(root, "models.json"), JSON.stringify({ version: 1, models: [entry] }));
+  save();
+  const verify = () => verifyFiles(dir, modelFiles(describe(file), [], loadCatalog(dir)), new AbortController().signal, () => {});
+  const stale = describe(file);
+  assert.equal(stale.catalog, null);
+  assert.match(eligibility(stale).warning, /Review stability/);
+  assert.equal(eligibility(stale).manual, true);
+  await verify();
+  const restored = describe(file);
+  assert.equal(restored.identity, "verified");
+  assert.equal(restored.capabilities.chat, "verified");
+  assert.equal(eligibility(restored).label, "Experimental");
+  assert.equal(eligibility(restored).benchmark, false);
+  fs.utimesSync(file, new Date(), new Date(200000));
+  assert.equal(describe(file).identity, "changed");
+  bytes[bytes.length - 1] ^= 1;
+  fs.writeFileSync(file, bytes);
+  entry.mtimeMs = fs.statSync(file).mtimeMs;
+  save();
+  assert.equal(describe(file).identity, "catalog");
+  await verify();
+  assert.equal(describe(file).identity, "mismatch");
+  assert.equal(describe(file).catalog, null);
+  assert.match(eligibility(describe(file)).warning, /Review stability/);
+});
+
+test("manual loading, automatic recommendations and unattended benchmarks are independent", () => {
+  const verified = { catalog: { included: true, status: "testing" }, identity: "verified", capabilities: { chat: "verified" } };
+  assert.equal(eligibility(verified).recommend, true);
+  assert.equal(eligibility(verified, true, { isProjector: true }).benchmark, false);
+  assert.equal(eligibility(verified, true, { ...verified, isProjector: true }).benchmark, true);
+  assert.equal(eligibility({ ...verified, capabilities: {} }).benchmark, true);
+  assert.equal(eligibility({ ...verified, capabilities: {} }).recommend, false);
+  for (const model of [{}, { ...verified, identity: "catalog" }, { ...verified, changed: true },
+    { ...verified, catalog: { included: true, status: "candidate" } },
+    { ...verified, catalog: { included: false, status: "approved" } }]) {
+    const policy = eligibility(model);
+    assert.equal(policy.manual, true);
+    assert.equal(policy.benchmark, false);
+    assert.equal(policy.recommend, false);
+  }
+  for (const model of [{ missing: true }, { linkedFrom: "external" }, { isProjector: true }, { invalid: true }]) {
+    assert.equal(eligibility(model).manual, false);
+  }
+  const missingCatalog = eligibility({}, false);
+  assert.equal(missingCatalog.manual, true);
+  assert.match(missingCatalog.warning, /catalog/);
+  const model = { eligibility: eligibility({ ...verified, catalog: { included: true, status: "restricted" } }) };
+  assert.throws(() => checkSelection(model, { rememberSelection: true }), /review/);
+  const reviewed = { rememberSelection: true, reviewedWarning: model.eligibility.warning };
+  checkSelection(model, reviewed);
+  checkSelection(model, { ...reviewed, manualBenchmark: true }, true);
+  assert.throws(() => checkSelection(model, reviewed, true), /unattended/);
+  assert.throws(() => checkSelection(model, { ...reviewed, automatic: true }), /automatic/);
+});

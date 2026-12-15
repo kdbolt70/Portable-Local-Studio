@@ -64,6 +64,8 @@ export function normalizeModel(model) {
     packaged: model?.packaged,
     packageName: model?.packageName,
     changed: model?.changed,
+    identity: model?.identity,
+    eligibility: model?.eligibility,
     sharedFile: model?.sharedFile,
     catalog: model?.catalog,
     capabilities: model?.capabilities,
@@ -363,6 +365,8 @@ export async function benchmarkLlm(model, options = {}) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       model,
+      manualBenchmark: options.manualBenchmark,
+      reviewedWarning: options.reviewedWarning,
       backends: options.backends,
       includeCpu: options.includeCpu,
       prompt: options.prompt,
@@ -461,7 +465,9 @@ export async function startLlm(model, options = {}) {
       ubatchSize: options.ubatchSize,
       performanceProfile: options.performanceProfile,
       preferredBackend: options.preferredBackend,
+      automatic: options.automatic,
       rememberSelection: options.rememberSelection,
+      reviewedWarning: options.reviewedWarning,
       cpuRetry: options.cpuRetry,
     }),
   });

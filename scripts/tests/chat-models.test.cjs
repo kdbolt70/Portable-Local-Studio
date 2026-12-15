@@ -24,7 +24,7 @@ test("a verified vision rating alone cannot advertise an absent projector", asyn
 
 test("normal switches are immediate, restrictions and compatibility risks require review", async () => {
   const { switchWarnings } = await helpers;
-  const model = { metadata: { contextLength: 4096 }, catalog: { status: "restricted", description: "Test only" } };
+  const model = { metadata: { contextLength: 4096 }, eligibility: { warning: "Test only" } };
   const warnings = switchWarnings(model, { tokens: 4000, contextSize: 8192, images: true });
   assert.equal(warnings.length, 3);
   assert.ok(warnings.includes("Test only"));
@@ -53,4 +53,14 @@ test("badges expose only verified tools and curated coding specialties", async (
   const { modelBadges } = await helpers;
   assert.deepEqual(modelBadges({ filename: "coder.gguf", capabilities: { toolCalling: "detected" } }), []);
   assert.deepEqual(modelBadges({ catalog: { category: "coding" }, capabilities: { toolCalling: "verified" } }), ["Tools", "Coding"]);
+});
+
+test("both inventory views retain the server warning through normalization", async () => {
+  const { normalizeModel } = await import("../../app/frontend/src/services/api.js");
+  const { inventoryGroups, switchWarnings } = await helpers;
+  const policy = { manual: true, label: "Experimental", warning: "Review this model" };
+  const row = normalizeModel(normalizeModel({ filename: "demo.gguf", identity: "verified", eligibility: policy }));
+  assert.equal(row.identity, "verified");
+  assert.deepEqual(inventoryGroups([row], "experimental")[1].items, [row]);
+  assert.deepEqual(switchWarnings(row, {}), [policy.warning]);
 });

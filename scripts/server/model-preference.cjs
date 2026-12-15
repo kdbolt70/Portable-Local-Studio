@@ -31,7 +31,7 @@ function readChoice(file) {
 function resolveChoice(choice, models) {
   if (!choice) return null;
   const match = models.find(model => !model.missing && !model.linkedFrom && !model.isProjector &&
-    !model.changed && (choice.sha256 ? model.catalog?.sha256 === choice.sha256
+    model.eligibility?.manual !== false && !model.changed && (choice.sha256 ? model.catalog?.sha256 === choice.sha256
       : model.filename.toUpperCase() === choice.filename.toUpperCase()));
   return { filename: match?.filename || null, name: choice.name, unloaded: choice.unloaded };
 }

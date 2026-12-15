@@ -433,7 +433,7 @@ function TextChat({
       if (version !== inventoryVersion.current) return;
       setInventoryError("");
       setPreference(inventory.preference);
-      setModels(inventory.models.filter(model => !model.isProjector && !model.linkedFrom && !model.missing));
+      setModels(inventory.models.filter(model => model.eligibility?.manual ?? (!model.isProjector && !model.linkedFrom && !model.missing)));
     } catch (error) {
       if (version !== inventoryVersion.current) return;
       setModels([]);
@@ -538,7 +538,7 @@ function TextChat({
           title: "Load " + modelName(model) + "?",
           message: warnings.join("\n\n"),
           confirmLabel: "Load model",
-          danger: model.catalog?.status === "restricted",
+          danger: Boolean(model.eligibility?.warning),
         })) return;
 
         setIsBusy(true);
@@ -547,7 +547,8 @@ function TextChat({
           await stopServer();
           setServerRunning?.(false);
         }
-        const result = await loadSelection(startLlm, filename, buildTextStartOptions(textSettings),
+        const result = await loadSelection(startLlm, filename,
+          { ...buildTextStartOptions(textSettings), reviewedWarning: model.eligibility?.warning },
           showConfirm, () => cancelLoad.current);
         if (!result) {
           await refreshModels();
@@ -961,7 +962,7 @@ function TextChat({
       {idle && !inventoryError && preference && !preference.unloaded && (
         <div className="chat-resume">
           {previous ? <>
-            <span>Last used{previous.catalog?.status === "restricted" && " · Restricted"}</span>
+            <span>Last used{previous.eligibility?.label && " · " + previous.eligibility.label}</span>
             <button type="button" className="btn" onClick={() => handleModelChange(previous.filename)}>
               Load {modelName(previous)}
             </button>
@@ -1130,7 +1131,7 @@ function TextChat({
               {models.map(model => (
                 <button type="button" key={model.filename} onClick={() => handleModelChange(model.filename)}>
                   <strong>{modelName(model)}</strong>
-                  {model.catalog?.status === "restricted" && <span className="chat-model-warning">Restricted</span>}
+                  {model.eligibility?.label && <span className="chat-model-warning">{model.eligibility.label}</span>}
                   <small>{model.catalog?.description || model.size}</small>
                 </button>
               ))}

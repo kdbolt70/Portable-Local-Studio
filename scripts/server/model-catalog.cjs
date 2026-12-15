@@ -22,7 +22,7 @@ function loadCatalog(dir) {
     const entries = new Map(), hashes = new Set(), names = new Set();
     if (catalog.version !== 1 || !Array.isArray(catalog.models)) return entries;
     for (const m of catalog.models) {
-      if (!m || typeof m.file !== "string" || !digest.test(m.sha256) ||
+      if (!m || typeof m.file !== "string" || typeof m.sha256 !== "string" || !digest.test(m.sha256) ||
           typeof m.id !== "string" || typeof m.name !== "string" ||
           !/^([^\\/:*?"<>|\x00-\x1f]+)\.gguf$/i.test(m.file) ||
           names.has(m.file.toUpperCase()) || hashes.has(m.sha256) ||
@@ -37,18 +37,38 @@ function loadCatalog(dir) {
   }
 }
 
+// A completed check overrides deployment attributes only for this exact snapshot.
+const checks = new Map();
+const fingerprint = stat => [stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(":");
+function rememberDigest(file, snapshot, actual) {
+  checks.set(file, { snapshot, actual });
+}
+
 function describeModel(file, stat, catalog) {
+  const m = [...catalog.values()].find(item => item.file.toUpperCase() === path.basename(file).toUpperCase());
+  const reviewNote = m?.status === "restricted" ? m.description || "Stability under review." : undefined;
   let metadata;
-  try { metadata = readGguf(file); } catch { return { isProjector: false }; }
-  const m = catalog.get(path.basename(file));
-  const entry = m && stat.size === m.sizeBytes && stat.mtimeMs === m.mtimeMs ? m : null;
+  try { metadata = readGguf(file); } catch (error) {
+    // Bounded inspection can fail on real models with unusually large metadata.
+    const metadataLimited = /^(Excessive|Unsupported GGUF (array|type))/.test(error.message) ||
+      (error.message === "Invalid or oversized GGUF metadata" && stat.size >= 128 * 1024 * 1024);
+    return { isProjector: false, invalid: !metadataLimited, metadataLimited, changed: !!m, reviewNote };
+  }
+  const check = checks.get(file);
+  const actual = check?.snapshot === fingerprint(stat) ? check.actual : null;
+  if (check && !actual) checks.delete(file);
+  const identity = !m ? "untracked" : actual ? (actual === m.sha256 ? "verified" : "mismatch")
+    : stat.size === m.sizeBytes && stat.mtimeMs === m.mtimeMs ? "catalog" : "changed";
+  const entry = identity === "catalog" || identity === "verified" ? m : null;
   const capabilities = { ...metadata.capabilities };
   for (const key of Object.keys(capabilities)) {
     const rating = entry?.capabilities?.[key];
     if (states.has(rating)) capabilities[key] = rating;
   }
   return {
-    metadata, capabilities, isProjector: metadata.isProjector,
+    metadata, capabilities, isProjector: metadata.isProjector, identity,
+    changed: !!m && !entry,
+    reviewNote: entry ? undefined : reviewNote,
     catalog: entry && {
       source: publicSource(entry.source),
       included: entry.included === true,
@@ -85,4 +105,4 @@ function resolveFeatures(model, models, requested) {
   const isMultimodal = !!projector || !!expected || ["detected", "verified"].includes(capabilities?.vision);
   return { supportsThinking, isMultimodal, projector };
 }
-module.exports = { publicSource, loadCatalog, describeModel, resolveFeatures, matchingProjectors };
+module.exports = { fingerprint, rememberDigest, publicSource, loadCatalog, describeModel, resolveFeatures, matchingProjectors };

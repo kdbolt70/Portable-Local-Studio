@@ -264,7 +264,10 @@ test("issue 90: llama.cpp backend updates on release bumps and mllama fails with
 
   assert.match(ps1, /\.llama-release/);
   assert.match(sh, /\.llama-release/);
-  assert.match(server, /selected\.metadata\?\.architecture/);
+  const { eligibility } = require("../server/model-eligibility.cjs");
+  const policy = eligibility({ metadata: { architecture: "mllama" } });
+  assert.equal(policy.manual, false);
+  assert.match(policy.reason, /mllama/);
   assert.match(server, /mllama/);
   assert.match(server, /describeLlmProbeFailure/);
   assert.match(server, /failures\.length === 0 \? \{ preferredBackend/);
