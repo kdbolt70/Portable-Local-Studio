@@ -17,6 +17,10 @@ function fixture(t, items) {
     assert.equal(options.redirect, "error");
     if (url.pathname.startsWith("/catalog/")) return new Response(feed);
     if (url.pathname === "/search") return new Response(items);
+    if (url.pathname === "/content/wiki/Plant") {
+      return new Response('<p>Plants contain chlorophyll and can cover several m<sup>2</sup>.' +
+        '<sup class="mw-ref reference"><a href="#cite_note-55"><span>[</span>55<span>]</span></a></sup></p>');
+    }
     return new Response('<p>Question text must be excluded from the evidence for an answer.</p>' +
       '<div data-answerid="2"><script>noise</script><p>A fine grind can slow the flow of water through an espresso puck.</p></div>');
   });
@@ -44,6 +48,14 @@ test("local search filters books and rejects tag pages, unrelated links and trav
   assert.match(result.context, /\[1\] Grind size.*Coffee Q&A/);
   assert.match(result.context, /fine grind/);
   assert.doesNotMatch(result.context, /Question text|noise/);
+});
+
+test("Wikipedia footnotes cannot compete with local citations, and exponents survive", async t => {
+  fixture(t, item("/content/wiki/Plant", "Plant"));
+  const { context } = await searchLibrary("plants", ["wiki"]);
+  assert.match(context, /\[1\] Plant/);
+  assert.match(context, /chlorophyll.*m\s*2/);
+  assert.doesNotMatch(context, /55/);
 });
 
 test("multiple selections use repeated filters and fail clearly without article results", async t => {

@@ -77,7 +77,10 @@ async function candidates(books, terms) {
 }
 
 function passage(html, terms, isQA) {
-  const clean = html.replace(/<(script|style|noscript|nav|footer|table)\b[^>]*>[\s\S]*?<\/\1>/gi, " ");
+  // MediaWiki footnote numbers can be mistaken for Pepper's passage numbers.
+  // Keep ordinary superscripts such as units and exponents in the evidence.
+  const clean = html.replace(/<(script|style|noscript|nav|footer|table)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<sup\b[^>]*\bclass=["'][^"']*\b(?:mw-ref|reference)\b[^"']*["'][^>]*>[\s\S]*?<\/sup>/gi, "");
   // Stack Exchange puts the question before the answers. Prefer answer text.
   const start = isQA ? clean.search(/<div\b[^>]*\bdata-answerid=/i) : 0;
   if (start < 0) return "";
