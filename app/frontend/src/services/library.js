@@ -1,0 +1,86 @@
+// Only explicit catalog provenance selects a category. Attachments aren't library imports.
+export const categories = {
+  all: "All content", personal: "My documents", curated: "Knowledge collections", websites: "Offline websites",
+};
+
+export const categoryOf = book => book.provider === "soma" ? book.type : "websites";
+export const plainQuery = query => query.replace(/^"(.+)"$/, "$1").trim();
+export const count = (n, noun) => n.toLocaleString() + " " + noun + (n === 1 ? "" : "s");
+
+export function siteDetails(book) {
+  let language = book.language;
+  if (language) {
+    try { language = new Intl.DisplayNames(["en"], { type: "language" }).of(language); } catch { /* Keep supplied code. */ }
+  }
+  return [Number.isInteger(book.articles) && count(book.articles, "article"), language,
+    book.issued && "Snapshot " + book.issued, !book.searchable && "Browse only"].filter(Boolean).join(" · ");
+}
+
+export function librarySource(book, file, hit, query = "") {
+  const pdf = book.provider === "soma";
+  const url = file?.url || hit?.url || "http://127.0.0.1:15421/content/" + book.id + "/";
+  const matchedText = hit && plainQuery(query);
+  const location = matchedText ? url + (pdf ? "#search=" : "#:~:text=") + encodeURIComponent(matchedText) : url;
+  const detail = pdf ? ["PDF", file.publisher, book.title, file.filename,
+    (file.role === "resources" || !book.searchable) && "View only"] :
+    hit ? [book.title, book.issued] : [siteDetails(book)];
+  return {
+    id: url, provider: pdf ? "soma" : "kiwix", type: pdf ? "pdf" : hit ? "article" : "website",
+    library: book.id, title: file?.title || hit?.title || book.title, url, location,
+    matchedText, articlePath: hit?.articlePath, passages: hit?.passages,
+    excerpt: hit?.excerpt, detail: detail.filter(Boolean).join(" · "),
+  };
+}
+
+const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+export function ordered(items, order) {
+  return items.sort((a, b) => {
+    if (order === "relevance" && a.priority !== b.priority) return b.priority - a.priority;
+    if (order === "relevance" && a.hit && b.hit) return a.rank - b.rank;
+    return (order === "desc" ? -1 : 1) * byName.compare(a.title, b.title);
+  });
+}
+
+function priority(values, needle) {
+  const fields = values.filter(Boolean).map(value => value.toLowerCase());
+  if (fields.includes(needle)) return 4;
+  if (fields.some(value => value.includes(needle))) return 3;
+  return 0;
+}
+
+// Keep the providers' result orders separate. Never mix raw scores.
+export function searchRows(books, hits, query, order, scoped) {
+  const needle = plainQuery(query).toLowerCase();
+  const rows = new Map();
+  const groups = [];
+  const byId = new Map(books.map(book => [book.id, book]));
+  const indexed = new Map(hits.map((item, rank) => [item.url, { item, rank }]));
+  for (const book of books) {
+    const match = priority([book.title], needle);
+    if (!scoped && match && categoryOf(book) !== "personal") groups.push({ ...book, priority: match });
+    for (const file of book.files || []) {
+      const name = priority([file.title, file.filename], needle);
+      const found = indexed.get(file.url);
+      if (!name && !found) continue;
+      const source = librarySource(book, file, found?.item, query);
+      rows.set(source.id, { ...source, hit: !!found, rank: found?.rank,
+        priority: name || (source.excerpt?.toLowerCase().includes(needle) ? 2 : 1) });
+    }
+  }
+  for (const [rank, hit] of hits.entries()) {
+    const book = byId.get(hit.library);
+    if (!book || hit.provider !== "kiwix" || categoryOf(book) !== "websites") continue;
+    const source = librarySource(book, null, hit, query);
+    rows.set(source.id, { ...source, rank, hit: true, priority: priority([hit.title], needle) ||
+      (hit.excerpt?.toLowerCase().includes(needle) ? 2 : 1) });
+  }
+  return { groups: ordered(groups, order), sources: ordered([...rows.values()], order) };
+}
+
+export function highlightTerms(query) {
+  const value = plainQuery(query);
+  if (!value) return null;
+  const terms = query.startsWith('"') && query.endsWith('"') ? [value] : [value, ...(value.match(/[\p{L}\p{N}]+/gu) || []).slice(0, 20)];
+  const escape = term => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp("(" + [...new Set(terms)].map(escape).join("|") + ")", "giu");
+}

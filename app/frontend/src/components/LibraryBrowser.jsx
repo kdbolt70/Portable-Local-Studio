@@ -1,125 +1,192 @@
-import { useEffect, useRef, useState } from "react";
-import { ArrowRight, RefreshCw, Search } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import { ArrowLeft, ArrowRight, Check, ChevronRight, ExternalLink, FolderOpen, Globe, RefreshCw, Search, X } from "lucide-react";
 import { SourceRow } from "./Launcher";
+import { useLibraryNavigation, useLibraryProvider } from "./useLibrary";
+import { categories, categoryOf, count, highlightTerms, librarySource, ordered, plainQuery, searchRows, siteDetails } from "../services/library";
+import "../styles/library.css";
 
-const filters = { all: "All content", soma: "Documents", kiwix: "Offline websites" };
-
-async function request(path, options) {
-  const response = await fetch(path, { cache: "no-store", ...options });
-  const data = await response.json();
-  if (!response.ok) throw Error(data.error || "Library unavailable.");
-  return data;
+function Highlight({ text, pattern }) {
+  if (!text || !pattern) return text;
+  return text.split(pattern).map((part, i) => i % 2 ? <mark key={i}>{part}</mark> : part);
 }
 
-function originals(books) {
-  return books.flatMap(book => book.provider === "soma"
-    ? book.files.map(file => ({
-      title: file.title, url: file.url, provider: "soma",
-      detail: [book.title, file.filename, (file.role === "resources" || !book.searchable) && "View only"].filter(Boolean).join(" · "),
-    }))
-    : [{ title: book.title, url: `http://127.0.0.1:15421/content/${book.id}/`, provider: "kiwix",
-      detail: book.id + ".zim" + (book.searchable ? "" : " · No full-text index") }]);
+function GroupRow({ book, pattern, enter }) {
+  const site = categoryOf(book) === "websites";
+  const Icon = site ? Globe : FolderOpen;
+  return <button className="source-row library-group-row" onClick={() => enter(book)}>
+    <Icon aria-hidden="true" />
+    <span>
+      <strong><Highlight text={book.title} pattern={pattern} /></strong>
+      {book.description && <small>{book.description}</small>}
+      {site && <small>{siteDetails(book)}</small>}
+    </span>
+    {!site && <span className="library-count">{count(book.files.length, "document")}</span>}
+    <ChevronRight aria-hidden="true" />
+  </button>;
+}
+
+function Result({ source, pattern, view, patch, open }) {
+  const extra = source.passages?.slice(1) || [];
+  return <div className="library-result">
+    <SourceRow source={source} selected={view.selected === source.id} onOpen={open}>
+      <span>
+        <strong><Highlight text={source.title} pattern={pattern} /></strong>
+        <small><Highlight text={source.detail} pattern={pattern} /></small>
+        {source.excerpt && <span className="result-excerpt"><Highlight text={source.excerpt} pattern={pattern} /></span>}
+      </span>
+    </SourceRow>
+    {extra.length > 0 && <details open={!!view.expanded[source.id]} onToggle={event => {
+      const expanded = event.currentTarget.open;
+      if (expanded !== !!view.expanded[source.id]) patch({ expanded: { ...view.expanded, [source.id]: expanded } });
+    }}>
+      <summary>{count(extra.length, "additional passage")}</summary>
+      {extra.map(({ excerpt }, i) => <p key={i}><Highlight text={excerpt} pattern={pattern} /></p>)}
+    </details>}
+  </div>;
+}
+
+function Section({ title, items, preview, viewAll, more, view, patch, render }) {
+  if (!items.length && !more) return null;
+  const limit = preview ? 3 : view.limits[title] || 16;
+  return <section className="library-section">
+    <header>
+      <h2>{title} <span>{items.length}{more && "+"}</span></h2>
+      {preview && items.length > limit &&
+        <button onClick={viewAll} aria-label={"View all " + title.toLowerCase()}>View all <ArrowRight size={16} /></button>}
+    </header>
+    {items.length > 0 && <div className="source-list">{items.slice(0, limit).map(render)}</div>}
+    {!preview && (items.length > limit || more) && <button className="show-more"
+      onClick={() => {
+        if (items.length <= limit) more();
+        patch({ limits: { ...view.limits, [title]: limit + 16 } });
+      }}>Show more {title.toLowerCase()}</button>}
+  </section>;
 }
 
 export default function LibraryBrowser({ visible, lookup, onOpen }) {
-  const scroll = useRef(null);
-  const [catalog, setCatalog] = useState(null);
-  const [draft, setDraft] = useState("");
-  const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState("all");
-  const [selected, setSelected] = useState("");
-  const [matches, setMatches] = useState([]);
-  const [warnings, setWarnings] = useState([]);
-  const [busy, setBusy] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const input = useRef(null);
+  const { view, patch, navigate, submit, save, scroll, onScroll } = useLibraryNavigation(lookup, visible);
+  const { category, book, query, draft, order } = view;
+  const docs = useLibraryProvider("soma", visible, revision, view);
+  const sites = useLibraryProvider("kiwix", visible, revision, view);
+  const pattern = useMemo(() => highlightTerms(query), [query]);
+  const onlySites = category === "websites";
+  const showSites = category === "all" || onlySites;
+  const current = (onlySites ? sites : docs).books.find(item => item.id === book);
+  const available = Object.keys(categories).filter(key => key !== "personal" ||
+    docs.all.some(item => categoryOf(item) === key));
+  const preview = category === "all" && !query;
+  const warnings = [...(!onlySites ? docs.warnings : []), ...(showSites ? sites.warnings : [])];
+  const browseOnly = showSites && sites.books.some(item => !item.searchable);
+  const partial = warnings.length > 0 || (query && browseOnly && book) || sites.more;
+  const loading = (!onlySites && docs.busy) || (showSites && sites.busy);
 
-  function submit(value) {
-    setDraft(value);
-    setQuery(value.trim());
-    setSelected("");
-    scroll.current.scrollTop = 0;
-  }
-
-  useEffect(() => {
-    if (!lookup) return;
-    setFilter("all");
-    submit(lookup.query);
-  }, [lookup]);
-
-  useEffect(() => {
-    if (!visible || catalog) return;
-    const controller = new AbortController();
-    request("/api/library", { signal: controller.signal })
-      .then(setCatalog)
-      .catch(error => {
-        if (!controller.signal.aborted) setCatalog({ libraries: [], warnings: [error.message] });
-      });
-    return () => controller.abort();
-  }, [visible, catalog]);
-
-  useEffect(() => {
-    setMatches([]);
-    setWarnings([]);
-    setBusy(false);
-    if (!catalog || !query) return;
-    const ids = catalog.libraries.filter(book => book.searchable &&
-      (filter === "all" || filter === (book.provider || "kiwix"))).map(book => book.id);
-    if (!ids.length) return;
-    const controller = new AbortController();
-    setBusy(true);
-    request("/api/library/search", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query, ids }), signal: controller.signal,
-    }).then(data => {
-      if (controller.signal.aborted) return;
-      setMatches(data.sources);
-      setWarnings(data.warnings);
-    }).catch(error => {
-      if (!controller.signal.aborted) setWarnings([error.message]);
-    }).finally(() => {
-      if (!controller.signal.aborted) setBusy(false);
-    });
-    return () => controller.abort();
-  }, [catalog, query, filter]);
-
-  // Viewers that support search fragments can jump to matching text. Never
-  // turn a SOMA extracted line number into a PDF page number.
-  const rows = new Map(matches.map(item => {
-    const fragment = item.provider === "soma" ? "#search=" : "#:~:text=";
-    return [item.url, { ...item, location: item.url + fragment + encodeURIComponent(query) }];
-  }));
-  for (const item of originals(catalog?.libraries || [])) {
-    if (filter !== "all" && filter !== item.provider) continue;
-    if (!rows.has(item.url) && (item.title + " " + item.detail).toLowerCase().includes(query.toLowerCase())) {
-      rows.set(item.url, item);
+  const sections = useMemo(() => {
+    if (query) {
+      const documents = searchRows(docs.books, docs.sources, query, order, book);
+      const websites = searchRows(sites.books, sites.sources, query, order, book);
+      return [
+        ["Knowledge collections", documents.groups, "curated"],
+        ["Documents", documents.sources],
+        ["Offline websites", websites.groups, "websites"],
+        ["Articles", websites.sources],
+      ];
     }
+    const groups = docs.books.filter(item => categoryOf(item) === "curated");
+    const files = docs.books.filter(item => book || categoryOf(item) === "personal")
+      .flatMap(item => item.files.map(file => librarySource(item, file)));
+    return [
+      [book ? "Documents" : "My documents", ordered(files, order), "personal"],
+      ["Knowledge collections", book ? [] : ordered(groups, order), "curated"],
+      ["Offline websites", book ? [] : ordered([...sites.books], order), "websites"],
+    ];
+  }, [query, book, order, docs.books, sites.books, docs.sources, sites.sources]);
+
+  function enter(item) {
+    navigate({ category: categoryOf(item), book: item.id, parent: save() });
+  }
+  function choose(next) {
+    if (query) submit(query, { category: next, book: null });
+    else navigate({ category: next });
+  }
+  function open(source) {
+    patch({ selected: source.id });
+    onOpen({ ...source, origin: { category, book, query, order, top: scroll.current.scrollTop,
+      limits: view.limits, expanded: view.expanded, selected: source.id } });
   }
 
-  return <section hidden={!visible} ref={scroll} aria-label="Library" className="launcher-scroll">
+  const scope = current?.title || categories[category];
+  const empty = !sections.some(([, items]) => items.length);
+  const siteHome = current && onlySites && librarySource(current);
+  return <section hidden={!visible} ref={scroll} onScroll={onScroll} aria-label="Library" className="launcher-scroll discovery">
     <div className="library-browser">
-      <header><h1>Library</h1>
-        <button aria-label="Refresh Library" disabled={!catalog} onClick={() => setCatalog(null)}><RefreshCw size={18} /></button>
+      <header>
+        <h1>Library</h1>
+        <button title="Refresh Library" aria-label="Refresh Library" onClick={() => setRevision(n => n + 1)}>
+          <RefreshCw size={18} />
+        </button>
       </header>
+      {book && <nav className="library-path" aria-label="Library path">
+        <button onClick={() => navigate({})}>Library</button><ChevronRight size={14} />
+        <button onClick={() => navigate({ category })}>{categories[category]}</button>
+        <ChevronRight size={14} /><span aria-current="page">{current?.title || "Selected source"}</span>
+      </nav>}
+      {book && current && <section className="library-focus">
+        <h2>{current.title}</h2>
+        {current.description && <p>{current.description}</p>}
+        {siteHome && <p>{siteDetails(current)}</p>}
+        {siteHome && <a href={siteHome.url} target="_blank" rel="noreferrer" onClick={() => open(siteHome)}>
+          Open offline website <ExternalLink size={15} /></a>}
+      </section>}
       <form role="search" onSubmit={event => { event.preventDefault(); submit(draft); }}>
         <Search size={18} />
-        <input type="search" value={draft} aria-label="Search Library" maxLength={500}
-          placeholder="Search filenames and indexed text" onChange={event => setDraft(event.target.value)} />
+        <input type="search" autoComplete="off" title="Use quotes to search for a phrase" ref={input} value={draft} aria-label="Search Library" maxLength={500}
+          placeholder={category === "all" ? "Search your library…" : "Search " + scope + "…"}
+          onChange={event => query && !event.target.value ? submit("") : patch({ draft: event.target.value })} />
+        {(draft || query) && <button type="button" className="clear-search" aria-label="Clear search" onClick={() => {
+          if (query) submit(""); else patch({ draft: "" });
+          input.current.focus();
+        }}><X size={17} /> Clear</button>}
         <button className="lookup-submit" aria-label="Search local sources"><ArrowRight size={19} /></button>
       </form>
-      <div className="library-filters" role="group" aria-label="Filter sources">
-        {Object.entries(filters).map(([id, name]) => <button key={id} aria-pressed={filter === id}
-          onClick={() => { setFilter(id); setSelected(""); }}>{name}</button>)}
-        <button onClick={() => { setFilter("all"); submit(""); }}>Clear</button>
+      <div className="library-controls">
+        {!book ? <nav className="library-filters" aria-label="Library categories">
+          {available.map(id => <button key={id} aria-pressed={category === id} onClick={() => choose(id)}>
+            {category === id && <Check size={14} />}{categories[id]}
+          </button>)}
+        </nav> : <button onClick={() => navigate(view.parent || view.browse?.parent || { category })}>
+          <ArrowLeft size={16} /> Back
+        </button>}
+        {(!siteHome || query) && <label>Sort
+          <select aria-label="Sort results" value={order} onChange={e => patch({ order: e.target.value })}>
+            {query && <option value="relevance">Relevance</option>}
+            <option value="name">Name A–Z</option><option value="desc">Name Z–A</option>
+          </select>
+        </label>}
       </div>
-      {query && catalog && <p className="lookup-scope">Searching titles, filenames and indexed text. View-only sources match by name.</p>}
-      {[...(catalog?.warnings || []), ...warnings].map((warning, i) =>
-        <p key={i} className="library-warning" role="status">{warning}</p>)}
-      <h2 role="status">{!catalog ? "Checking local sources…" : busy ? "Searching local indexes…" :
-        rows.size ? `${rows.size} source${rows.size === 1 ? "" : "s"}` :
-          query ? "No matches. Try fewer words or clear the filters." : "No sources available."}</h2>
-      {rows.size > 0 && <div className="source-list">
-        {[...rows.values()].map(item => <SourceRow key={item.url} source={item} selected={item.url === selected}
-          onOpen={source => { setSelected(source.url); onOpen(source); }} />)}
+      {query && <div className="library-summary">
+        <span>Results for <strong>“{plainQuery(query)}”</strong> in {scope}</span>
+        {category !== "all" && <button onClick={() => choose("all")}>Search entire Library <ArrowRight size={15} /></button>}
       </div>}
+      <div role="status">
+        {loading && <p className="library-message">{query ? "Searching" : "Loading"} {docs.busy && !onlySites ?
+          (sites.busy && showSites ? "your library" : "documents") : "offline websites"}…</p>}
+        {[...new Set(warnings)].map(warning => <p key={warning} className="library-warning">{warning}</p>)}
+        {query && browseOnly && <p className="library-message">{book ?
+          "This website supports browsing only. Open it to explore the articles." :
+          "Browse-only websites can be found by name. Their articles are outside this search."}</p>}
+        {warnings.length > 0 && <button onClick={() => setRevision(n => n + 1)}>Refresh sources</button>}
+        {!loading && empty && !partial && <p className="library-message">{book && !current ? "This source is unavailable. Refresh Library." :
+          query ? "No matches in the searchable sources. Try fewer words or a different scope." :
+          siteHome ? current.searchable ? "Search this website above or open it to browse its articles." : "Open this website to browse it. Text search is unavailable." :
+          book ? "This collection has no documents." : category === "all" ? "Your Library is empty." : "No sources in this category."}</p>}
+      </div>
+      {sections.map(([title, items, target]) =>
+        <Section key={title} title={title} items={items} preview={preview} viewAll={() => choose(target)}
+          more={title === "Articles" && sites.more} view={view} patch={patch}
+          render={item => item.url ? <Result key={item.id} {...{ view, patch, pattern, open }} source={item} /> :
+            <GroupRow key={item.id} book={item} pattern={pattern} enter={enter} />} />)}
     </div>
   </section>;
 }

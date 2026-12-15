@@ -1,5 +1,5 @@
 const { decodeHtml } = require("./content");
-const { listCollections, searchCollections } = require("./collections");
+const { listCollections, searchCollections, lookupDocuments } = require("./collections");
 
 // Kiwix is a separate, local-only source. Never pass its links to the web fetcher.
 const origin = "http://127.0.0.1:15421";
@@ -41,7 +41,11 @@ async function listLibraries() {
     const id = entry.match(/href="\/content\/([^"/?#\\]+)"/)?.[1];
     const title = text(entry.match(/<title[^>]*>([\s\S]*?)<\/title>/)?.[1] || "");
     if (id && title && !/[\s%]/.test(id) && id !== "." && id !== "..") {
-      books.push({ id, title, searchable: entry.includes("_ftindex:yes"),
+      const description = text(entry.match(/<summary[^>]*>([\s\S]*?)<\/summary>/i)?.[1] || "");
+      const language = text(entry.match(/<language>([^<]+)<\/language>/i)?.[1] || "");
+      const issued = entry.match(/<dc:issued>(\d{4}-\d{2}-\d{2})/)?.[1];
+      const count = entry.match(/<articleCount>(\d+)<\/articleCount>/)?.[1];
+      books.push({ id, title, description, language, issued, articles: count && Number(count), searchable: entry.includes("_ftindex:yes"),
         isQA: entry.includes("_category:stack_exchange") });
     }
   }
@@ -60,11 +64,16 @@ function termsOf(query) {
   return [...new Set(words.filter(word => !filler.has(word)))].slice(0, 10);
 }
 
-async function candidates(books, terms) {
+async function candidates(books, terms, page) {
   const params = new URLSearchParams({ format: "xml", pageLength: "24", pattern: terms.join(" ") });
+  if (page) params.set("start", String(page.start));
   // Kiwix expects a repeated parameter. Omitting it would search every archive.
   for (const book of books) params.append("books.name", book.id);
   const rss = await readLocal("/search?" + params);
+  if (page) {
+    const count = Number(rss.match(/<opensearch:totalResults>([\d,]+)</)?.[1]?.replaceAll(",", ""));
+    if (page.start + 24 < count) page.next = page.start + 24;
+  }
   const hits = [];
   for (const [item] of rss.matchAll(/<item\b[^>]*>[\s\S]*?<\/item>/gi)) {
     const title = text(item.match(/<title>([\s\S]*?)<\/title>/)?.[1] || "");
@@ -73,7 +82,9 @@ async function candidates(books, terms) {
     if (!book || !title || /^(Category|File|Template|Help|Wikipedia|Portal):/i.test(title)) continue;
     if (book.isQA && !/\/questions\/\d+\//.test(path)) continue;
     if (/[\\?#\x00-\x1f]/.test(path) || new URL(path, origin).pathname !== path) continue;
-    if (!hits.some(hit => hit.path === path)) hits.push({ title, path, book });
+    const raw = item.match(/<description>([\s\S]*?)<\/description>/i)?.[1] || "";
+    const snippet = text(raw.replace(/<\/?b>/gi, "")).slice(0, 750);
+    if (!hits.some(hit => hit.path === path)) hits.push({ title, path, book, snippet });
   }
   // Boost titles matching several query words, keeping Kiwix order for ties.
   const score = hit => terms.filter(term => hit.title.toLowerCase().includes(term)).length;
@@ -155,7 +166,9 @@ async function searchWebsites(query, ids, warnings) {
   }
 }
 
-async function libraryCatalog() {
+async function libraryCatalog(provider) {
+  if (provider === "soma") return listCollections();
+  if (provider === "kiwix") return { libraries: await listLibraries(), warnings: [] };
   const [sites, docs] = await Promise.allSettled([listLibraries(), listCollections()]);
   const warnings = [];
   const libraries = [];
@@ -194,32 +207,33 @@ async function searchLibrary(query, ids) {
 }
 
 // Standalone lookup uses only existing local text indexes. Keep chat ranking separate.
-async function lookupSources(query, ids) {
+async function lookupSources(query, ids, start = 0) {
   const terms = query.match(/[\p{L}\p{N}]+/gu)?.slice(0, 20);
   const sources = [];
   const warnings = [];
   if (!terms) return { sources, warnings };
+  const phrase = /^"[^"]+"$/.test(query.trim());
+  const pattern = phrase ? query.trim() : terms.join(" ");
+  const page = { start };
   const projects = ids.filter(id => id.startsWith("soma:")).map(id => id.slice(5));
   const sites = ids.filter(id => !id.startsWith("soma:"));
   const [docs, web] = await Promise.allSettled([
-    projects.length ? searchCollections(terms.join(" "), projects, true) : [],
+    projects.length && !start ? lookupDocuments(pattern, projects, warnings) : [],
     sites.length ? listLibraries().then(books => {
       const selected = books.filter(book => book.searchable && sites.includes(book.id));
       if (selected.length !== sites.length) warnings.push("Website index unavailable. Refresh Library.");
-      return selected.length ? candidates(selected, terms) : [];
+      return selected.length ? candidates(selected, [pattern], page) : [];
     }) : [],
   ]);
   if (docs.status === "fulfilled") {
-    for (const { source, excerpt } of docs.value) {
-      if (!sources.some(item => item.url === source.url)) sources.push({ ...source, excerpt });
-    }
+    sources.push(...docs.value);
   } else warnings.push(docs.reason.message);
   if (web.status === "fulfilled") {
-    for (const { book, path, title } of web.value) {
-      sources.push({ title, url: origin + path, library: book.id, provider: "kiwix", excerpt: book.title });
+    for (const { book, path, title, snippet } of web.value) {
+      sources.push({ title, url: origin + path, library: book.id, provider: "kiwix", articlePath: path, excerpt: snippet });
     }
   } else warnings.push(web.reason.message);
-  return { sources, warnings };
+  return { sources, warnings, ...(page.next ? { next: page.next } : {}) };
 }
 
 module.exports = { listLibraries, libraryCatalog, searchLibrary, lookupSources };

@@ -18,6 +18,27 @@ async function soma(command, args = [], options = {}) {
   }
 }
 
+// Reuse a catalog check for previews only while the same regular file is
+// present and unchanged. Refresh, opening originals and chat always rehash.
+const previews = new Map();
+async function snapshot(file) {
+  if (await fs.realpath(file) !== file) throw Error("Invalid file.");
+  const stat = await fs.stat(file, { bigint: true });
+  if (!stat.isFile()) throw Error("Invalid file.");
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
+}
+
+async function checkPreview(root, record, refresh = false) {
+  const file = path.join(root, record.path);
+  const before = await snapshot(file);
+  const previous = previews.get(file);
+  if (!refresh && previous?.digest === record.sha256 && previous.snapshot === before) return;
+  await verifiedFile(root, record.path, record.sha256);
+  if (before !== await snapshot(file)) throw Error("File changed.");
+  if (previews.size >= 4096) previews.delete(previews.keys().next().value);
+  previews.set(file, { digest: record.sha256, snapshot: before });
+}
+
 async function verifiedFile(root, relative, digest) {
   const file = path.join(root, relative);
   if (await fs.realpath(file) !== file || !(await fs.stat(file)).isFile()) throw new Error("Invalid file.");
@@ -36,7 +57,7 @@ async function readCollection(project, digest) {
       await fs.realpath(root) !== root) throw new Error("Unexpected project root.");
   const manifest = JSON.parse(await verifiedFile(root, "collection.json", digest));
   if (manifest.id !== id || manifest.schemaVersion !== 1 || manifest.type !== "curated" ||
-      !manifest.name || !manifest.documents.length) throw new Error("Invalid manifest.");
+      !manifest.name || !Array.isArray(manifest.documents)) throw new Error("Invalid manifest.");
   const files = new Map();
   for (const role of ["documents", "resources"]) {
     for (const record of manifest[role]) {
@@ -71,7 +92,7 @@ async function collections(ids) {
       const collection = await readCollection(matching[0], digest);
       entries.push({ ...collection, stats: matching[0].stats });
     } catch {
-      warnings.push("Unavailable or changed collection: " + id);
+      warnings.push("A collection is unavailable or has changed. Check the drive and refresh Library.");
     }
   }
   if (ids && entries.length !== ids.length) throw new Error("Selected collection unavailable. Refresh Library.");
@@ -83,18 +104,19 @@ async function listCollections() {
   const libraries = [];
   for (const { root, manifest: m, files, stats } of entries) {
     try {
-      for (const file of files.values()) await verifiedFile(root, file.path, file.sha256);
+      for (const file of files.values()) await checkPreview(root, file, true);
       const hasCounts = Number.isInteger(stats?.lexical);
       if (hasCounts && (stats.lexical !== m.documents.length || stats.pending || stats.failed)) {
-        warnings.push(m.name + " ? " + stats.lexical + " of " + m.documents.length +
+        warnings.push(m.name + " - " + stats.lexical + " of " + m.documents.length +
           " PDFs indexed, " + (stats.pending || 0) + " pending, " + (stats.failed || 0) + " failed. Refresh after indexing.");
       }
       libraries.push({
-        id: "soma:" + m.id, title: m.name, provider: "soma", searchable: !hasCounts || stats.lexical > 0,
+        id: "soma:" + m.id, title: m.name, provider: "soma", searchable: m.documents.length > 0 && (!hasCounts || stats.lexical > 0),
         indexed: hasCounts ? stats.lexical : undefined,
-        description: m.description, topics: m.topics, questions: m.exampleQuestions,
+        type: m.type, description: m.description, topics: m.topics, questions: m.exampleQuestions,
         region: m.region, language: m.language,
-        files: [...files.values()].map(({ title, publisher, url, role, path }) => ({ title, publisher, url, role, filename: path.split("/")[1] })),
+        files: [...files.values()].map(({ title, publisher, url, role, path, pages, bytes }) =>
+          ({ title, publisher, url, role, pages, bytes, filename: path.split("/")[1] })),
       });
     } catch {
       warnings.push("Missing or changed PDF in " + m.name + ".");
@@ -111,19 +133,63 @@ async function openPdf(url) {
   return verifiedFile(collection.root, file.path, file.sha256);
 }
 
-async function searchCollections(query, ids, lexical = false) {
+// Bind each index result back to its reviewed manifest before exposing any text.
+function matchedFile(hit, collection) {
+  const { manifest, files } = collection;
+  const prefix = "soma://" + manifest.id + "/";
+  const file = hit.virtualPath.startsWith(prefix) && files.get("documents/" + hit.virtualPath.slice(prefix.length));
+  if (!file || hit.context !== manifest.retrievalContext) throw new Error("Unexpected collection result. Check the SOMA index.");
+  return file;
+}
+
+async function lookupDocuments(query, ids, warnings) {
+  const { entries } = await collections(ids);
+  const byId = new Map(entries.map(entry => [entry.manifest.id, entry]));
+  // Request only the indexed snippets. Never omit the project restriction.
+  if (!byId.size) return [];
+  const { results } = await soma("search.lexical", [query], {
+    project: [...byId.keys()], limit: 100, format: "json",
+  });
+  if (results.length >= 100) warnings.push("Showing the top document matches. Narrow your search for more detail.");
+  const grouped = new Map();
+  for (const hit of results) {
+    const entry = byId.get(hit.virtualPath?.split("/")[2]);
+    if (!entry) throw Error("Unexpected collection result.");
+    const file = matchedFile(hit, entry);
+    if (!grouped.has(file.url)) {
+      try {
+        await checkPreview(entry.root, file);
+      } catch {
+        warnings.push("A source PDF changed or is missing. Refresh Library.");
+        continue;
+      }
+      grouped.set(file.url, {
+        provider: "soma", library: "soma:" + entry.manifest.id, url: file.url,
+        title: file.title, passages: [],
+      });
+    }
+    const source = grouped.get(file.url);
+    const excerpt = hit.snippet?.replace(/\s+/g, " ").trim().slice(0, 750);
+    if (!excerpt || source.passages.some(item => item.excerpt === excerpt)) continue;
+    const line = Number.isInteger(hit.line) && hit.line > 0 ? hit.line : undefined;
+    source.passages.push({ excerpt, line });
+    source.excerpt ??= excerpt;
+  }
+  return [...grouped.values()];
+}
+
+async function searchCollections(query, ids) {
   const { entries } = await collections(ids);
   const passages = [];
   // Give every selected project a chance, even if another dominates the ranking.
-  for (const { root, manifest, files } of entries) {
+  for (const entry of entries) {
+    const { root, manifest } = entry;
     const id = manifest.id;
-    const { results } = await soma(lexical ? "search.lexical" : "search.vector", [query], {
-      project: [id], limit: lexical ? 20 : ids.length > 2 ? 1 : 2, format: "json", full: true,
+    const { results } = await soma("search.vector", [query], {
+      project: [id], limit: ids.length > 2 ? 1 : 2, format: "json", full: true,
     });
     for (const hit of results) {
-      const prefix = "soma://" + id + "/";
-      const file = hit.virtualPath.startsWith(prefix) && files.get("documents/" + hit.virtualPath.slice(prefix.length));
-      if (!file || hit.context !== manifest.retrievalContext) throw new Error("Unexpected collection result. Check the SOMA index.");
+      const file = matchedFile(hit, entry);
       try {
         await verifiedFile(root, file.path, file.sha256);
       } catch {
@@ -146,4 +212,4 @@ async function searchCollections(query, ids, lexical = false) {
   return passages;
 }
 
-module.exports = { listCollections, searchCollections, openPdf };
+module.exports = { listCollections, searchCollections, lookupDocuments, openPdf };

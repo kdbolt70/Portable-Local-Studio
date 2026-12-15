@@ -6878,17 +6878,17 @@ async function getLlmfitRecommendations(useCase = "chat", limit = 10) {
   if (req.url === "/api/library/search" && req.method === "POST") {
     const body = await readJsonBody(req, res);
     if (!body) return;
-    const { query, ids } = body;
+    const { query, ids, start = 0 } = body;
     if (typeof query !== "string" || !query.trim() || query.length > 500 ||
-        !Array.isArray(ids) || ids.length > 1000 || ids.some(id => typeof id !== "string" || id.length > 512)) {
+        !Number.isSafeInteger(start) || start < 0 || !Array.isArray(ids) || ids.length > 1000 || ids.some(id => typeof id !== "string" || id.length > 512)) {
       return json(res, 400, { error: "Invalid library search." });
     }
-    return json(res, 200, await lookupSources(query, [...new Set(ids)]));
+    return json(res, 200, await lookupSources(query, [...new Set(ids)], start));
   }
 
-  if (req.url === "/api/library" && req.method === "GET") {
+  if (["/api/library", "/api/library/soma", "/api/library/kiwix"].includes(req.url) && req.method === "GET") {
     try {
-      return json(res, 200, await libraryCatalog());
+      return json(res, 200, await libraryCatalog(req.url.split("/")[3]));
     } catch (err) {
       return json(res, 503, { error: err.message });
     }

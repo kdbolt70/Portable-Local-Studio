@@ -2,12 +2,12 @@ import { ArrowRight, ArrowUp, FileText, Library, MessageSquareText, Search } fro
 import { brand } from "../branding";
 import { chatTitle } from "./Sidebar";
 
-export function SourceRow({ source, onOpen, selected }) {
+export function SourceRow({ source, onOpen, selected, children }) {
   const Icon = source.provider === "soma" ? FileText : Library;
   return <a className="source-row" href={source.location || source.url} target="_blank" rel="noreferrer"
     aria-current={selected || undefined} onClick={() => onOpen(source)}>
     <Icon aria-hidden="true" />
-    <span>{source.title}<small>{source.excerpt || source.detail}</small></span>
+    {children || <span>{source.title}<small>{source.excerpt || source.detail}</small></span>}
     <ArrowRight aria-label="Open original in new tab" />
   </a>;
 }

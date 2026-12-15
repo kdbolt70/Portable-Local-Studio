@@ -31,7 +31,7 @@ async function fixture(t) {
   process.env.PEPPER_COLLECTION_HASHES = path.join(base, "inventory.json");
   await fs.writeFile(process.env.PEPPER_COLLECTION_HASHES, JSON.stringify({ guide: hash(manifest) }));
   const mock = { pdf, calls: [], projects: [{ name: "guide", root }, { name: "test", root }],
-    hit: { virtualPath: "soma://guide/book.pdf", body: "First\nEvidence", line: 2, context: "metadata only" } };
+    hit: { virtualPath: "soma://guide/book.pdf", body: "First\nEvidence", snippet: "Evidence", line: 2, context: "metadata only" } };
   t.mock.method(global, "fetch", async (url, options) => {
     if (new URL(url).port === "15421") {
       if (mock.noSites) throw new Error();
@@ -45,7 +45,7 @@ async function fixture(t) {
     const body = JSON.parse(options.body);
     if (["project.list", "status"].includes(body.command)) return Response.json({ success: true, data: { projects: mock.projects } });
     mock.calls.push(body);
-    return Response.json({ success: true, data: { results: [mock.hit] } });
+    return Response.json({ success: true, data: { results: mock.hits || [mock.hit] } });
   });
   return mock;
 }
@@ -114,6 +114,38 @@ test("standalone Library excludes unreviewed documents and changed bytes", async
   const changed = await lookupSources("water", ["soma:guide"]);
   assert.deepEqual(changed.sources, []);
   assert.match(changed.warnings[0], /changed/);
+});
+
+test("quoted lexical lookup groups distinct passages without requesting the whole document", async t => {
+  const m = await fixture(t);
+  m.hits = [m.hit, m.hit, { ...m.hit, snippet: "Later evidence", line: 19 }];
+  const { sources } = await lookupSources('"later evidence"', ["soma:guide"]);
+  assert.deepEqual(m.calls[0].args, ['"later evidence"']);
+  assert.equal(m.calls[0].options.full, undefined);
+  assert.equal(sources.length, 1);
+  assert.deepEqual(sources[0].passages.map(p => p.line), [2, 19]);
+  assert.equal(sources[0].excerpt, "Evidence");
+  assert.equal(sources[0].page, undefined);
+});
+
+test("a same-length replacement invalidates the preview and opening still checks the original", async t => {
+  const m = await fixture(t);
+  const { libraries } = await libraryCatalog("soma");
+  const file = libraries[0].files[0];
+  const original = await fs.stat(m.pdf);
+  await fs.writeFile(m.pdf, "replaced");
+  await fs.utimes(m.pdf, original.atime, original.mtime);
+  assert.deepEqual((await lookupSources("water", ["soma:guide"])).sources, []);
+  await assert.rejects(openPdf(file.url), /changed/);
+});
+
+test("unreviewed project snippets never enter the discovery response", async t => {
+  const m = await fixture(t);
+  m.hit.virtualPath = "soma://test/book.pdf";
+  m.hit.snippet = "Unreviewed source text";
+  const result = await lookupSources("water", ["soma:guide", "wiki"]);
+  assert.deepEqual(result.sources.map(source => source.provider), ["kiwix"]);
+  assert.doesNotMatch(JSON.stringify(result), /Unreviewed source text/);
 });
 
 test("either provider remains discoverable and usable alone", async t => {
