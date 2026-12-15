@@ -885,6 +885,17 @@ export async function deleteTtsOutput(filename) {
   return await readJsonResponse(res, "The local server returned an invalid TTS output delete response.");
 }
 
+export async function getModelFit(settings = {}, signal) {
+  const { preferredBackend, contextSize, gpuLayers, cacheTypeK, cacheTypeV,
+    batchSize, ubatchSize, flashAttn, mmap } = settings;
+  const res = await fetch("/api/llm/fit", {
+    method: "POST", signal, headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ preferredBackend, contextSize, gpuLayers, cacheTypeK, cacheTypeV,
+      batchSize, ubatchSize, flashAttn, mmap }),
+  });
+  return readJsonResponse(res, "Could not read model fit estimates.");
+}
+
 export async function getLlmRecommendations(useCase = "chat", limit = 10) {
   try {
     const res = await fetch(`/api/llm/recommend?useCase=${encodeURIComponent(useCase)}&limit=${limit}`);

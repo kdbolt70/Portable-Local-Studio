@@ -3,6 +3,7 @@
 // serve.cjs — portable static file server + backend process manager
 // Serves app/dist/, manages sd-vulkan.exe lifecycle with correct CLI flags
 
+const { isVirtualOrSoftwareGpu, parseLlamaDeviceList, parseLlamaDeviceMemory, memoryKind } = require("./hardware.cjs");
 const http     = require("http");
 const https    = require("https");
 const fs       = require("fs");
@@ -19,6 +20,8 @@ const { choiceFor, readChoice, resolveChoice, saveChoice } = require("./model-pr
 const { protection, annotateInventory, checkTextFile, publishFile } = require("./model-protection.cjs");
 const { modelFiles, verifyFiles } = require("./model-integrity.cjs");
 const { eligibility, checkSelection } = require("./model-eligibility.cjs");
+const { validSettings, orderBackends, evaluateLibrary } = require("./model-fit.cjs");
+const { createFitProbe } = require("./fit-probe.cjs");
 const { loadCatalog, describeModel, resolveFeatures } = require("./model-catalog.cjs");
 const { detectModelKindCached } = require("./model-kind.cjs");
 
@@ -431,7 +434,16 @@ function roundGb(bytes) {
 
 // Detect physical CPU cores (not logical/hyperthreaded cores)
 // llama.cpp docs: "Do NOT set threads too high — major cause of oversaturation"
+let windowsCores;
 function getPhysicalCores() {
+  if (osPlatform === "win32" && windowsCores === undefined) {
+    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+      "(Get-CimInstance Win32_Processor | Measure-Object NumberOfCores -Sum).Sum"],
+      { encoding: "utf8", windowsHide: true, timeout: 4000 });
+    const count = Number(result.stdout);
+    windowsCores = result.status === 0 && Number.isInteger(count) && count > 0 && count <= os.cpus().length ? count : null;
+  }
+  if (windowsCores) return windowsCores;
   const cpus = os.cpus();
   const logicalCores = cpus.length;
   
@@ -535,17 +547,6 @@ function detectLinuxGpuFromSysfs() {
   return null;
 }
 
-function isVirtualOrSoftwareGpu(name) {
-  const lowercase = String(name || "").toLowerCase();
-  return lowercase.includes("virtual desktop") ||
-         lowercase.includes("remote display") ||
-         lowercase.includes("microsoft basic render") ||
-         lowercase.includes("citrix") ||
-         lowercase.includes("software rasterizer") ||
-         lowercase.includes("virtualbox") ||
-         lowercase.includes("vmware");
-}
-
 let cachedPreferredVulkanBackend = null;
 let cachedPreferredVulkanBackendChecked = false;
 function getPreferredVulkanBackendName() {
@@ -611,21 +612,7 @@ function detectLlamaCudaGpu() {
       maxBuffer: 1024 * 1024,
     });
     const output = `${result.stdout || ""}\n${result.stderr || ""}`;
-    const devices = [];
-    const devicePattern = /CUDA\d+\s*:\s*(.+?)\s+\(([\d.]+)\s+MiB(?:,\s*([\d.]+)\s+MiB free)?\)/gi;
-    let match;
-    while ((match = devicePattern.exec(output)) !== null) {
-      devices.push({
-        name: match[1].trim(),
-        vram_gb: Math.round((Number(match[2]) / 1024) * 100) / 100,
-        free_vram_gb: match[3] ? Math.round((Number(match[3]) / 1024) * 100) / 100 : null,
-      });
-    }
-    let activeDevices = devices.filter(d => !isVirtualOrSoftwareGpu(d.name));
-    if (activeDevices.length === 0) {
-      activeDevices = devices;
-    }
-    cachedLlamaCudaGpu = activeDevices.sort((a, b) => b.vram_gb - a.vram_gb)[0] || null;
+    cachedLlamaCudaGpu = result.status === 0 ? parseLlamaDeviceList(output)[0] || null : null;
   } catch (_) {
     cachedLlamaCudaGpu = null;
   }
@@ -653,21 +640,7 @@ function detectLlamaVulkanGpu() {
       maxBuffer: 1024 * 1024,
     });
     const output = `${result.stdout || ""}\n${result.stderr || ""}`;
-    const devices = [];
-    const devicePattern = /Vulkan\d+\s*:\s*(.+?)\s+\(([\d.]+)\s+MiB(?:,\s*([\d.]+)\s+MiB free)?\)/gi;
-    let match;
-    while ((match = devicePattern.exec(output)) !== null) {
-      devices.push({
-        name: match[1].trim(),
-        vram_gb: Math.round((Number(match[2]) / 1024) * 100) / 100,
-        free_vram_gb: match[3] ? Math.round((Number(match[3]) / 1024) * 100) / 100 : null,
-      });
-    }
-    let activeDevices = devices.filter(d => !isVirtualOrSoftwareGpu(d.name));
-    if (activeDevices.length === 0) {
-      activeDevices = devices;
-    }
-    cachedLlamaVulkanGpu = activeDevices.sort((a, b) => b.vram_gb - a.vram_gb)[0] || null;
+    cachedLlamaVulkanGpu = result.status === 0 ? parseLlamaDeviceList(output)[0] || null : null;
   } catch (_) {
     cachedLlamaVulkanGpu = null;
   }
@@ -695,17 +668,7 @@ function detectLlamaSyclGpu() {
       maxBuffer: 1024 * 1024,
     });
     const output = `${result.stdout || ""}\n${result.stderr || ""}`;
-    const devices = [];
-    const devicePattern = /SYCL\d+\s*:\s*(.+?)\s+\(([\d.]+)\s+MiB(?:,\s*([\d.]+)\s+MiB free)?\)/gi;
-    let match;
-    while ((match = devicePattern.exec(output)) !== null) {
-      devices.push({
-        name: match[1].trim(),
-        vram_gb: Math.round((Number(match[2]) / 1024) * 100) / 100,
-        free_vram_gb: match[3] ? Math.round((Number(match[3]) / 1024) * 100) / 100 : null,
-      });
-    }
-    cachedLlamaSyclGpu = devices.sort((a, b) => b.vram_gb - a.vram_gb)[0] || null;
+    cachedLlamaSyclGpu = result.status === 0 ? parseLlamaDeviceList(output)[0] || null : null;
   } catch (_) {
     cachedLlamaSyclGpu = null;
   }
@@ -1169,6 +1132,7 @@ function pollNvidiaVram(force = false) {
 
       const [name, usedMb, totalMb] = firstLine.split(",").map(part => part.trim());
       cachedVramInfo = {
+        sampled_at: new Date().toISOString(),
         gpu_name: name || getGpuInfo().name,
         vram_used_gb: Math.round((parseFloat(usedMb) / 1024) * 100) / 100,
         vram_total_gb: Math.round((parseFloat(totalMb) / 1024) * 100) / 100,
@@ -1188,25 +1152,6 @@ function getNvidiaVram() {
 let cachedLlamaVramInfo = null;
 let isPollingLlamaVram = false;
 let lastLlamaVramPollTime = 0;
-
-function parseLlamaDeviceMemory(output) {
-  const devices = [];
-  const devicePattern = /(CUDA|Vulkan|SYCL)\d+\s*:\s*(.+?)\s+\(([\d.]+)\s+MiB(?:,\s*([\d.]+)\s+MiB free)?\)/gi;
-  let match;
-  while ((match = devicePattern.exec(output || "")) !== null) {
-    const totalMiB = Number(match[3]);
-    const freeMiB = match[4] ? Number(match[4]) : NaN;
-    if (!Number.isFinite(totalMiB) || totalMiB <= 0) continue;
-
-    const usedMiB = Number.isFinite(freeMiB) ? Math.max(0, totalMiB - freeMiB) : 0;
-    devices.push({
-      gpu_name: match[2].trim(),
-      vram_used_gb: Math.round((usedMiB / 1024) * 100) / 100,
-      vram_total_gb: Math.round((totalMiB / 1024) * 100) / 100,
-    });
-  }
-  return devices.sort((a, b) => b.vram_total_gb - a.vram_total_gb)[0] || null;
-}
 
 function getLlamaTelemetryBackendPath() {
   if (osPlatform === "win32") {
@@ -1323,24 +1268,6 @@ function recordLlmBenchmark(result) {
   return benchmarks.results[0];
 }
 
-function parseLlamaDeviceList(output) {
-  const devices = [];
-  const devicePattern = /(CUDA|Vulkan|SYCL|HIP|ROCm)\d*\s*:\s*(.+?)\s+\(([\d.]+)\s+MiB(?:,\s*([\d.]+)\s+MiB free)?\)/gi;
-  let match;
-  while ((match = devicePattern.exec(output || "")) !== null) {
-    const totalMiB = Number(match[3]);
-    const freeMiB = match[4] ? Number(match[4]) : NaN;
-    if (!Number.isFinite(totalMiB) || totalMiB <= 0) continue;
-    devices.push({
-      type: match[1],
-      name: match[2].trim(),
-      vram_gb: Math.round((totalMiB / 1024) * 100) / 100,
-      free_vram_gb: Number.isFinite(freeMiB) ? Math.round((freeMiB / 1024) * 100) / 100 : null,
-    });
-  }
-  return devices.sort((a, b) => b.vram_gb - a.vram_gb);
-}
-
 let cachedMacRamUsedGb = null;
 function pollMacRam() {
   if (osPlatform !== "darwin") return;
@@ -1377,7 +1304,7 @@ function getHardwareSpecs() {
   const cpus = os.cpus();
   const gpu = getGpuInfo();
   const ramTotalGb = roundGb(os.totalmem());
-  const gpuVramGb = gpu.vram_gb || 0;
+  const gpuVramGb = memoryKind(gpu.name) === "likely_shared" ? 0 : gpu.vram_gb || 0;
   const physicalCores = getPhysicalCores();
   const logicalCores = cpus.length;
   const npuInfo = detectNpu();
@@ -1523,10 +1450,12 @@ function getHardwareSpecs() {
     os_name: `${os.type()} ${os.release()}`,
     cpu_name: cpus[0]?.model || "Unavailable",
     cpu_cores_physical: physicalCores,
+    cpu_cores_physical_source: windowsCores ? "cim" : "estimate",
     cpu_cores_logical: logicalCores,
     ram_total_gb: ramTotalGb,
     gpu_name: gpu.name,
     gpu_vram_gb: gpuVramGb,
+    gpu_memory_kind: memoryKind(gpu.name),
     npu: npuInfo,
     tier,
     recommended_models,
@@ -1537,6 +1466,8 @@ function getHardwareSpecs() {
 function getTelemetry() {
   const vram = getNvidiaVram();
   const llamaVram = vram || getLlamaVram();
+  const used = llamaVram?.vram_used_gb;
+  const total = llamaVram?.vram_total_gb;
   let ram_used_gb = roundGb(os.totalmem() - os.freemem());
   if (osPlatform === "darwin" && cachedMacRamUsedGb !== null) {
     ram_used_gb = cachedMacRamUsedGb;
@@ -1547,7 +1478,11 @@ function getTelemetry() {
     ram_used_gb,
     ram_total_gb: roundGb(os.totalmem()),
     gpu_name: llamaVram?.gpu_name || gpu.name,
-    vram_used_gb: Number.isFinite(Number(llamaVram?.vram_used_gb)) ? llamaVram.vram_used_gb : 0,
+    vram_used_gb: Number.isFinite(used) ? used : null,
+    vram_free_gb: llamaVram?.vram_free_gb ?? (Number.isFinite(used) && total >= used ? Math.round((total - used) * 100) / 100 : null),
+    vram_sampled_at: llamaVram?.sampled_at || null,
+    vram_source: vram ? "nvidia-smi" : llamaVram ? "llama.cpp" : null,
+    gpu_memory_kind: memoryKind(llamaVram?.gpu_name || gpu.name),
     vram_total_gb: llamaVram?.vram_total_gb || gpu.vram_gb || 0,
   };
 }
@@ -1888,7 +1823,7 @@ function probeLlmBackend(backend) {
     });
     const output = `${result.stdout || ""}\n${result.stderr || ""}`;
     const devices = parseLlamaDeviceList(output);
-    const detected = backend.key === "cpu" || backend.key === "metal" || backend.key === "system" || devices.length > 0;
+    const detected = result.status === 0 && (backend.key === "cpu" || backend.key === "metal" || backend.key === "system" || devices.length > 0);
     return {
       ...backend,
       installed: true,
@@ -1901,7 +1836,7 @@ function probeLlmBackend(backend) {
     return {
       ...backend,
       installed: true,
-      detected: backend.key === "cpu",
+      detected: false,
       devices: [],
       device: null,
       error: err.message || String(err),
@@ -4065,7 +4000,7 @@ function chooseAutoContext(modelFilename, isGpu, projector) {
   let vramGb = 0;
   try {
     const gpu = getGpuInfo();
-    if (gpu && gpu.vram_gb) {
+    if (gpu && gpu.vram_gb && memoryKind(gpu.name) !== "likely_shared") {
       vramGb = gpu.vram_gb;
     }
   } catch (_) {}
@@ -4180,14 +4115,7 @@ async function startLlm(settings = {}) {
     throw new Error("llama.cpp is not installed. Run the platform setup script to install the text backend.");
   }
   const persistedSettings = getLlmModelSettings(filename);
-  const preferredBackend = String(settings.preferredBackend || persistedSettings.preferredBackend || "").toLowerCase();
-  const sortedCandidates = preferredBackend
-    ? [...candidates].sort((a, b) => {
-        if (a.key === preferredBackend && b.key !== preferredBackend) return -1;
-        if (b.key === preferredBackend && a.key !== preferredBackend) return 1;
-        return 0;
-      })
-    : candidates;
+  const sortedCandidates = orderBackends(candidates, settings.preferredBackend, persistedSettings.preferredBackend);
 
   const failures = [];
   for (const backend of sortedCandidates) {
@@ -4266,6 +4194,36 @@ function llamaServerSupportsFlag(binaryPath, flag) {
   return llamaServerHelpCache.get(binaryPath).includes(flag);
 }
 
+// Share the effective memory settings between the fit preview and the first
+// launch attempt. The launcher can still try its safe profile after a failure.
+function resolveLlmMemorySettings(filename, settings, backend, projector) {
+  const loadProfile = settings.__loadProfile || {};
+  let contextSize = Number(loadProfile.contextSize ?? settings.contextSize);
+  if (!contextSize || contextSize <= 0) {
+    const isGpu = backend.mode.includes("GPU") || backend.mode.includes("CUDA") || backend.mode.includes("Vulkan") || backend.mode.includes("Metal") || backend.mode.startsWith("Auto");
+    contextSize = chooseAutoContext(filename, isGpu, projector);
+  } else {
+    contextSize = Math.max(512, Math.min(32768, contextSize));
+  }
+
+  const isSyclBackend = backend.mode.includes("SYCL") || path.basename(path.dirname(backend.path)).toLowerCase() === "sycl";
+  const requestedGpuLayers = Number.isFinite(Number(loadProfile.gpuLayers ?? settings.gpuLayers)) ? Number(loadProfile.gpuLayers ?? settings.gpuLayers) : -1;
+  const effectiveGpuLayers = isSyclBackend ? getStableSyclGpuLayers(filename, requestedGpuLayers) : requestedGpuLayers;
+  const effectiveFlashAttn = isSyclBackend ? false : (loadProfile.flashAttn ?? (settings.flashAttn !== false));
+  const effectiveCacheTypeK = isSyclBackend ? "q4_0" : loadProfile.cacheTypeK || settings.cacheTypeK || llmSettings.cacheTypeK || "q8_0";
+  const effectiveCacheTypeV = isSyclBackend ? "q4_0" : loadProfile.cacheTypeV || settings.cacheTypeV || llmSettings.cacheTypeV || "q8_0";
+  const effectiveBatchSize = isSyclBackend ? Math.min(256, Number(loadProfile.batchSize ?? settings.batchSize) || llmSettings.batchSize || 512) : Number(loadProfile.batchSize ?? settings.batchSize) || llmSettings.batchSize || 512;
+  const effectiveUbatchSize = isSyclBackend ? Math.min(256, Number(loadProfile.ubatchSize ?? settings.ubatchSize) || llmSettings.ubatchSize || 512) : Number(loadProfile.ubatchSize ?? settings.ubatchSize) || llmSettings.ubatchSize || 512;
+  return {
+    isSyclBackend, contextSize, requestedGpuLayers, gpuLayers: effectiveGpuLayers,
+    flashAttn: effectiveFlashAttn, cacheTypeK: effectiveCacheTypeK, cacheTypeV: effectiveCacheTypeV,
+    batchSize: Math.max(128, Math.min(2048, effectiveBatchSize)),
+    ubatchSize: Math.max(128, Math.min(2048, effectiveUbatchSize)),
+    mmap: settings.cpuRetry || (settings.mmap !== false && llmSettings.mmap !== false),
+    mlock: settings.cpuRetry ? false : settings.mlock || llmSettings.mlock || false,
+  };
+}
+
 async function startLlmWithBackend(settings, backend, { supportsThinking, isMultimodal, projector, displayName }) {
   const filename = path.basename(String(settings.model || ""));
   const modelPath = path.join(LLM_MODELS, filename);
@@ -4290,48 +4248,20 @@ async function startLlmWithBackend(settings, backend, { supportsThinking, isMult
   llmError = null;
 
   const loadProfile = settings.__loadProfile || {};
-  let contextSize = Number(loadProfile.contextSize ?? settings.contextSize);
-  if (!contextSize || contextSize <= 0) {
-    const isGpu = backend.mode.includes("GPU") || backend.mode.includes("CUDA") || backend.mode.includes("Vulkan") || backend.mode.includes("Metal") || backend.mode.startsWith("Auto");
-    contextSize = chooseAutoContext(filename, isGpu, projector);
-    console.log(`  [llm] Auto-selected context size: ${contextSize} tokens based on memory limits.`);
-  } else {
-    contextSize = Math.max(512, Math.min(32768, contextSize));
-  }
-
-  const isSyclBackend = backend.mode.includes("SYCL") || path.basename(path.dirname(backend.path)).toLowerCase() === "sycl";
-  const requestedGpuLayers = Number.isFinite(Number(loadProfile.gpuLayers ?? settings.gpuLayers)) ? Number(loadProfile.gpuLayers ?? settings.gpuLayers) : -1;
-  const effectiveGpuLayers = isSyclBackend ? getStableSyclGpuLayers(filename, requestedGpuLayers) : requestedGpuLayers;
-  const effectiveFlashAttn = isSyclBackend ? false : (loadProfile.flashAttn ?? (settings.flashAttn !== false));
-  const effectiveCacheTypeK = isSyclBackend ? "q4_0" : loadProfile.cacheTypeK || settings.cacheTypeK || llmSettings.cacheTypeK || "q8_0";
-  const effectiveCacheTypeV = isSyclBackend ? "q4_0" : loadProfile.cacheTypeV || settings.cacheTypeV || llmSettings.cacheTypeV || "q8_0";
-  const effectiveBatchSize = isSyclBackend ? Math.min(256, Number(loadProfile.batchSize ?? settings.batchSize) || llmSettings.batchSize || 512) : Number(loadProfile.batchSize ?? settings.batchSize) || llmSettings.batchSize || 512;
-  const effectiveUbatchSize = isSyclBackend ? Math.min(256, Number(loadProfile.ubatchSize ?? settings.ubatchSize) || llmSettings.ubatchSize || 512) : Number(loadProfile.ubatchSize ?? settings.ubatchSize) || llmSettings.ubatchSize || 512;
-  const effectiveEnableThinking = isSyclBackend && effectiveGpuLayers === 0 ? false : (loadProfile.enableThinking ?? (settings.enableThinking === true));
-
+  const { isSyclBackend, ...effective } = resolveLlmMemorySettings(filename, settings, backend, projector);
   llmSettings = {
     ...llmSettings,
     model: filename,
     threads: Math.max(1, Math.min(64, Number(settings.threads) || llmSettings.threads)),
-    contextSize: contextSize,
-    gpuLayers: effectiveGpuLayers,
-    requestedGpuLayers,
+    ...effective,
     backendMode: backend.mode,
     backendBinary: path.basename(backend.path),
     loadProfile: loadProfile.name || "requested",
-    enableThinking: supportsThinking && effectiveEnableThinking,
+    enableThinking: supportsThinking && !(isSyclBackend && effective.gpuLayers === 0) && (loadProfile.enableThinking ?? (settings.enableThinking === true)),
     supportsThinking,
     displayName,
-    // New performance settings
-    flashAttn: effectiveFlashAttn,
-    cacheTypeK: effectiveCacheTypeK,
-    cacheTypeV: effectiveCacheTypeV,
-    mlock: settings.cpuRetry ? false : settings.mlock || llmSettings.mlock || false,
-    mmap: settings.cpuRetry || (settings.mmap !== false && llmSettings.mmap !== false),
     cachePrompt: settings.cachePrompt !== false && llmSettings.cachePrompt !== false,
     defragThold: Number(settings.defragThold) || llmSettings.defragThold || 0.1,
-    batchSize: Math.max(128, Math.min(2048, effectiveBatchSize)),
-    ubatchSize: Math.max(128, Math.min(2048, effectiveUbatchSize)),
     performanceProfile: settings.performanceProfile || llmSettings.performanceProfile || "balanced",
   };
 
@@ -5889,10 +5819,14 @@ function json(res, code, obj) {
 // ── HTTP Server ───────────────────────────────────────────────────────────────
 let verifyingModel = false;
 const modelOperations = new Set([
-  "verify-model",
+  "verify-model", "fit",
   "models", "openvino-models", "start", "benchmark", "restart-backend", "transcribe", "speak",
   "download-model", "download-openvino-model", "import-model", "move-model", "delete-model",
 ]);
+const probeFit = createFitProbe(LLM_MODELS);
+let fitting = false;
+const getLlmfitRecommendations = require("./llmfit.cjs").createRecommender(ROOT);
+
 const server = http.createServer(async (req, res) => {
   res.setHeader("Referrer-Policy", "no-referrer");
   res.setHeader("X-Frame-Options", "DENY");
@@ -6054,6 +5988,60 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true });
     } catch (err) {
       return historyError(res, err);
+    }
+  }
+
+  if (req.url === "/api/llm/fit" && req.method === "POST") {
+    const settings = await readJsonBody(req, res);
+    if (res.writableEnded) return;
+    if (!validSettings(settings)) return json(res, 400, { error: "Invalid model fit settings." });
+    if (fitting) return json(res, 409, { error: "Another fit check is in progress." });
+    fitting = true;
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    res.once("close", cancel);
+    const timeout = setTimeout(cancel, 15000);
+    try {
+      const { models, policy } = modelInventory(loadCatalog(LLM_MODELS));
+      const candidates = getLlmBackendCandidates();
+      const saved = getPersistedLlmModelSettings()?.models || {};
+      const telemetry = getTelemetry();
+      const workers = [llmProc, backendProc, openvinoProc];
+      const activeRuntime = getActiveHeavyRuntime();
+      const snapshot = {
+        time: Date.now(), ramFreeMiB: Math.floor(os.freemem() / 2 ** 20),
+        ramTotalMiB: Math.floor(os.totalmem() / 2 ** 20),
+        gpuName: telemetry.gpu_name, vramSampledAt: telemetry.vram_sampled_at,
+        vramFreeMiB: Number.isFinite(telemetry.vram_free_gb) ? Math.floor(telemetry.vram_free_gb * 1024) : null,
+        vramTotalMiB: Math.round(telemetry.vram_total_gb * 1024),
+        source: telemetry.vram_source, memoryKind: telemetry.gpu_memory_kind,
+        activeModel: activeRuntime?.model || null,
+        backends: candidates.map(b => b.key),
+      };
+      const report = await evaluateLibrary({
+        models, candidates, saved, settings, snapshot, probe: probeFit, signal: controller.signal,
+        resolve(filename, input, backend, projector) {
+          const __loadProfile = buildLlmLoadProfiles(input, backend)[0];
+          return resolveLlmMemorySettings(filename, { ...input, __loadProfile }, backend, projector);
+        },
+      });
+      if (res.destroyed) return;
+      if (controller.signal.aborted) return json(res, 503, { error: "Model fit check timed out." });
+      // The estimate uses the memory available before probing. Discard it
+      // when an inference worker has changed while the probe was running.
+      const currentRuntime = getActiveHeavyRuntime();
+      const workerChanged = [llmProc, backendProc, openvinoProc].some((proc, index) => proc !== workers[index]);
+      if (workerChanged || currentRuntime?.type !== activeRuntime?.type || currentRuntime?.model !== activeRuntime?.model || !modelStorageAvailable()) {
+        return json(res, 409, { error: "Runtime changed. Refresh model fit." });
+      }
+      return json(res, 200, { ok: true, ...report, catalogWarning: policy.warning });
+    } catch (error) {
+      console.warn("Model fit check failed:", error.message);
+      if (!res.destroyed) return json(res, 503, { error: "Could not estimate model memory." });
+    } finally {
+      clearTimeout(timeout);
+      res.off("close", cancel);
+      fitting = false;
     }
   }
 
@@ -6800,71 +6788,6 @@ async function benchmarkLlmModel(settings = {}) {
   return { ok: true, model: filename, winner, results };
 }
 
-// ── llmfit Integration ──────────────────────────────────────────────────────────
-let cachedLlmfitResults = new Map();
-
-function getHardwareHash() {
-  const cpus = os.cpus();
-  const gpu = getGpuInfo();
-  const ram = os.totalmem();
-  return `${cpus.length}-${cpus[0]?.model || 'unknown'}-${gpu.name}-${ram}`;
-}
-
-async function getLlmfitRecommendations(useCase = "chat", limit = 10) {
-  const hardwareHash = getHardwareHash();
-  const cacheKey = `${hardwareHash}:${useCase}:${limit}`;
-  
-  const cached = cachedLlmfitResults.get(cacheKey);
-  if (cached && (Date.now() - cached.timestamp) < 3600000) { // 1 hour cache
-    return cached.data;
-  }
-  
-  // Try to find llmfit binary
-  const llmfitPaths = [
-    path.join(ROOT, "app", "tools", "llmfit", osPlatform === "win32" ? "llmfit.exe" : "llmfit"),
-    "llmfit", // PATH
-  ];
-  
-  let llmfitPath = null;
-  for (const p of llmfitPaths) {
-    try {
-      if (fs.existsSync(p)) {
-        llmfitPath = p;
-        break;
-      }
-      if (osPlatform !== "win32") {
-        const whichResult = spawnSync("which", [p], { stdio: "ignore" });
-        if (whichResult.status === 0) {
-          llmfitPath = p;
-          break;
-        }
-      }
-    } catch (_) {}
-  }
-  
-  if (!llmfitPath) return null; // Fallback to tier table
-  
-  try {
-    const result = spawnSync(llmfitPath, [
-      "recommend", "--json", "--limit", String(limit),
-      "--use-case", useCase, "--force-runtime", "llamacpp"
-    ], {
-      encoding: "utf8",
-      timeout: 8000,
-      maxBuffer: 1024 * 1024,
-      windowsHide: true,
-    });
-    
-    if (result.status !== 0) return null;
-    
-    const data = JSON.parse(result.stdout);
-    cachedLlmfitResults.set(cacheKey, { timestamp: Date.now(), data });
-    return data;
-  } catch (_) {
-    return null;
-  }
-}
-
   if (req.url.startsWith("/api/library/personal")) {
     return personal.handle(req, res, json, readJsonBody);
   }
@@ -6946,8 +6869,8 @@ async function getLlmfitRecommendations(useCase = "chat", limit = 10) {
     const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
     const useCase = url.searchParams.get("useCase") || "chat";
     const limit = Math.min(20, Math.max(1, Number(url.searchParams.get("limit")) || 10));
-    const recommendations = await getLlmfitRecommendations(useCase, limit);
-    return json(res, 200, { ok: true, recommendations, source: recommendations ? "llmfit" : "fallback" });
+    const result = await getLlmfitRecommendations(useCase, Math.trunc(limit));
+    return json(res, 200, { ok: true, ...result });
   }
 
   // GET /api/hardware-specs

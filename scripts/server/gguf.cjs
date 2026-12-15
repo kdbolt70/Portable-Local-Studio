@@ -76,6 +76,7 @@ function parse(fd) {
     baseModel: fields["general.base_model.0.name"], publisher: fields["general.organization"],
     sizeLabel: fields["general.size_label"], parameters: fields["general.parameter_count"],
     contextLength: fields[architecture + ".context_length"], fileType, quantization: quantizations[fileType],
+    blockCount: fields[architecture + ".block_count"],
     tokenizer: fields["tokenizer.ggml.model"], preTokenizer: fields["tokenizer.ggml.pre"],
     projectorType: fields["clip.vision.projector_type"], visionEncoder: !!fields["clip.has_vision_encoder"],
     templateHash: template ? crypto.createHash("sha256").update(template).digest("hex") : null,
