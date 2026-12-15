@@ -4,7 +4,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { tmpdir } = require("node:os");
 const { createHash } = require("node:crypto");
-const { libraryCatalog, searchLibrary } = require("../search/library");
+const { libraryCatalog, searchLibrary, lookupSources } = require("../search/library");
 const { openPdf } = require("../search/collections");
 
 const hash = data => createHash("sha256").update(data).digest("hex");
@@ -43,7 +43,7 @@ async function fixture(t) {
     }
     if (mock.noDocs) throw new Error();
     const body = JSON.parse(options.body);
-    if (body.command === "project.list") return Response.json({ success: true, data: { projects: mock.projects } });
+    if (["project.list", "status"].includes(body.command)) return Response.json({ success: true, data: { projects: mock.projects } });
     mock.calls.push(body);
     return Response.json({ success: true, data: { results: [mock.hit] } });
   });
@@ -75,6 +75,45 @@ test("unregistered, duplicate, stale and out-of-scope results fail closed", asyn
   m.projects.pop();
   await fs.appendFile(path.join(m.projects[0].root, "../collection.json"), " ");
   await assert.rejects(searchLibrary("Water", ["soma:guide"]), /unavailable/);
+});
+
+test("pending or failed indexes still allow verified originals to open", async t => {
+  const m = await fixture(t);
+  m.projects[0].stats = { lexical: 0, pending: 1, failed: 0 };
+  const catalog = await libraryCatalog();
+  assert.equal(catalog.libraries[0].searchable, false);
+  assert.match(catalog.warnings[0], /0 of 1 PDFs indexed, 1 pending/);
+  assert.equal((await openPdf(catalog.libraries[0].files[0].url)).toString(), "original");
+  m.projects[0].stats = { lexical: 0, pending: 0, failed: 1 };
+  assert.match((await libraryCatalog()).warnings[0], /1 failed/);
+});
+
+test("standalone Library returns approved filenames and lexical matches without inference", async t => {
+  const m = await fixture(t);
+  const { libraries } = await libraryCatalog();
+  assert.equal(libraries[0].files[0].filename, "book.pdf");
+  const result = await lookupSources("Water", ["soma:guide", "wiki"]);
+  assert.deepEqual(m.calls.map(call => call.command), ["search.lexical"]);
+  assert.deepEqual(m.calls[0].options.project, ["guide"]);
+  assert.deepEqual(result.sources.map(item => item.provider), ["soma", "kiwix"]);
+  assert.match(result.sources[0].excerpt, /Evidence/);
+  assert.deepEqual(result.warnings, []);
+  assert.equal((await openPdf(result.sources[0].url)).toString(), "original");
+  m.noDocs = true;
+  const partial = await lookupSources("Water", ["soma:guide", "wiki"]);
+  assert.deepEqual(partial.sources.map(item => item.provider), ["kiwix"]);
+  assert.match(partial.warnings[0], /SOMA/);
+});
+
+test("standalone Library excludes unreviewed documents and changed bytes", async t => {
+  const m = await fixture(t);
+  const unreviewed = await lookupSources("water", ["soma:test"]);
+  assert.deepEqual(unreviewed.sources, []);
+  assert.equal(m.calls.length, 0);
+  await fs.appendFile(m.pdf, "changed");
+  const changed = await lookupSources("water", ["soma:guide"]);
+  assert.deepEqual(changed.sources, []);
+  assert.match(changed.warnings[0], /changed/);
 });
 
 test("either provider remains discoverable and usable alone", async t => {

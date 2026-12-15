@@ -193,4 +193,33 @@ async function searchLibrary(query, ids) {
   return { sources, context, warnings };
 }
 
-module.exports = { listLibraries, libraryCatalog, searchLibrary };
+// Standalone lookup uses only existing local text indexes. Keep chat ranking separate.
+async function lookupSources(query, ids) {
+  const terms = query.match(/[\p{L}\p{N}]+/gu)?.slice(0, 20);
+  const sources = [];
+  const warnings = [];
+  if (!terms) return { sources, warnings };
+  const projects = ids.filter(id => id.startsWith("soma:")).map(id => id.slice(5));
+  const sites = ids.filter(id => !id.startsWith("soma:"));
+  const [docs, web] = await Promise.allSettled([
+    projects.length ? searchCollections(terms.join(" "), projects, true) : [],
+    sites.length ? listLibraries().then(books => {
+      const selected = books.filter(book => book.searchable && sites.includes(book.id));
+      if (selected.length !== sites.length) warnings.push("Website index unavailable. Refresh Library.");
+      return selected.length ? candidates(selected, terms) : [];
+    }) : [],
+  ]);
+  if (docs.status === "fulfilled") {
+    for (const { source, excerpt } of docs.value) {
+      if (!sources.some(item => item.url === source.url)) sources.push({ ...source, excerpt });
+    }
+  } else warnings.push(docs.reason.message);
+  if (web.status === "fulfilled") {
+    for (const { book, path, title } of web.value) {
+      sources.push({ title, url: origin + path, library: book.id, provider: "kiwix", excerpt: book.title });
+    }
+  } else warnings.push(web.reason.message);
+  return { sources, warnings };
+}
+
+module.exports = { listLibraries, libraryCatalog, searchLibrary, lookupSources };

@@ -1,11 +1,12 @@
 import { enabledScreen, features } from "../features";
 import React, { memo, useMemo, useRef, useState, useEffect } from "react";
-import { Image, Box, Mic, Settings, Trash2, AudioLines, SquarePen, PanelLeftClose, Search, X, ChevronRight } from "lucide-react";
+import { brand } from "../branding";
+import { House, MessageSquareText, Library, Image, Box, Mic, Settings, Trash2, AudioLines, SquarePen, PanelLeftClose, Search, X, ChevronRight } from "lucide-react";
 import BrandMark from "./BrandMark";
 
 const SIDEBAR_MIN = 200;
 const SIDEBAR_MAX = 420;
-const SIDEBAR_DEFAULT = 260;
+const SIDEBAR_DEFAULT = 246;
 const SIDEBAR_WIDTH_KEY = "sidebarWidth";
 
 const clampWidth = (value) => Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, Math.round(value)));
@@ -49,7 +50,7 @@ function friendlyFileTitle(name) {
 }
 
 // Older chats were saved with titles cut at 26 characters plus "..."; rebuild them from the first message
-function chatTitle(conv) {
+export function chatTitle(conv) {
   const title = conv.title || "";
   if (!title.endsWith("...")) return title || "Chat";
   const first = (conv.messages || []).find((m) => m.role === "user");
@@ -142,7 +143,6 @@ function Sidebar({
   onNewChat,
   conversations = [],
   activeConversationId,
-  setActiveConversationId,
   onDeleteConversation,
   speechTranscriptions = [],
   selectedSpeechTranscript,
@@ -191,8 +191,8 @@ function Sidebar({
     setWidth((current) => clampWidth(nextWidth(current)));
   };
 
-  // History sections start collapsed; remember which ones the user opened
-  const [openSections, setOpenSections] = useState(readOpenSections);
+  // Respect saved disclosure preferences.
+  const [openSections, setOpenSections] = useState(() => ({ chats: true, ...readOpenSections() }));
 
   const toggleSection = (id) => {
     setOpenSections((prev) => {
@@ -206,7 +206,7 @@ function Sidebar({
 
   useEffect(() => {
     if (searchOpen) searchRef.current?.focus();
-  }, [searchOpen]);
+  }, [searchOpen, collapsed]);
 
   const closeSearch = () => {
     setSearchOpen(false);
@@ -225,8 +225,7 @@ function Sidebar({
       time: toTime(conv.timestamp),
       isActive: activeTab === "chat" && activeConversationId === conv.id,
       open: () => {
-        setActiveConversationId(conv.id);
-        setActiveTab("chat");
+        setActiveTab("chat", conv.id);
       },
       remove: (e) => onDeleteConversation(conv.id, e),
       deleteLabel: "Delete chat",
@@ -246,16 +245,19 @@ function Sidebar({
     }));
 
     return [
-      { id: "chats", label: "Chats", items: chats.filter(matches).sort(newestFirst) },
+      { id: "chats", label: "Recent chats", items: chats.filter(matches).sort(newestFirst) },
       { id: "transcriptions", label: "Transcriptions", items: transcripts.filter(matches).sort(newestFirst) },
     ].filter(section => section.id !== "transcriptions" || features.standaloneTranscription);
   }, [
     query, conversations, speechTranscriptions, activeTab, activeConversationId,
-    selectedSpeechTranscript, setActiveTab, setActiveConversationId,
+    selectedSpeechTranscript, setActiveTab,
     setSelectedSpeechTranscript, onDeleteConversation, onDeleteSpeechTranscription
   ]);
 
   const navItems = [
+    { tab: "home", label: "Home", Icon: House },
+    { tab: "chat", label: "Chat", Icon: MessageSquareText },
+    { tab: "library", label: "Library", Icon: Library },
     { tab: "generator", label: "Images", Icon: Image },
     { tab: "speech", label: "Transcribe", Icon: Mic },
     { tab: "tts", label: "Voice", Icon: AudioLines },
@@ -263,6 +265,7 @@ function Sidebar({
   ].filter(item => enabledScreen(item.tab));
 
   const isNewChatActive = activeTab === "chat" && !activeConversationId;
+  const selected = tab => activeTab === tab && !isNewChatActive;
   const deviceName = specs.gpu_name && !specs.gpu_name.startsWith("Loading") ? specs.gpu_name : specs.cpu_name;
   const hasResults = sections.some((section) => section.items.length > 0);
 
@@ -289,13 +292,17 @@ function Sidebar({
       <div className="sidebar-header">
         <div className="sidebar-brand">
           <BrandMark className="sidebar-mark" size={24} />
-          <span className="sidebar-brand-name">Pepper</span>
+          <span className="sidebar-brand-name" title={brand.name}>{brand.name}</span>
         </div>
         <div className="sidebar-header-actions">
           <button
             type="button"
             className={`sidebar-icon-btn ${searchOpen ? "active" : ""}`}
-            onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}
+            onClick={() => {
+              if (collapsed) onToggleSidebar();
+              if (searchOpen && !collapsed) closeSearch();
+              else setSearchOpen(true);
+            }}
             aria-label="Search history"
             aria-expanded={searchOpen}
             title="Search history"
@@ -308,7 +315,7 @@ function Sidebar({
         </div>
       </div>
 
-      {searchOpen && (
+      {searchOpen && !collapsed && (
         <div className="sidebar-search">
           <Search size={16} aria-hidden="true" />
           <input
@@ -316,7 +323,12 @@ function Sidebar({
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => e.key === "Escape" && closeSearch()}
+            onKeyDown={event => {
+              if (event.key !== "Escape") return;
+              event.preventDefault();
+              closeSearch();
+              event.currentTarget.closest("aside").querySelector('[aria-label="Search history"]').focus();
+            }}
             placeholder={features.standaloneTranscription ? "Search chats and recordings" : "Search chats"}
             aria-label={features.standaloneTranscription ? "Search chats and recordings" : "Search chats"}
           />
@@ -334,6 +346,7 @@ function Sidebar({
           role="button"
           tabIndex={0}
           aria-current={isNewChatActive ? "page" : undefined}
+          aria-label="New chat" title="New chat"
           onClick={onNewChat}
           onKeyDown={activateOnKey}
         >
@@ -343,10 +356,11 @@ function Sidebar({
         {navItems.map(({ tab, label, Icon }) => (
           <div
             key={tab}
-            className={`nav-item ${activeTab === tab ? "active" : ""}`}
+            aria-label={label} title={label}
+            className={`nav-item ${selected(tab) ? "active" : ""}`}
             role="button"
             tabIndex={0}
-            aria-current={activeTab === tab ? "page" : undefined}
+            aria-current={selected(tab) ? "page" : undefined}
             onClick={() => setActiveTab(tab)}
             onKeyDown={activateOnKey}
           >
@@ -367,9 +381,9 @@ function Sidebar({
             onToggle={() => toggleSection(section.id)}
           />
         ))}
-        {!hasResults && (
+        {!hasResults && query && (
           <p className="sidebar-recents-empty">
-            {query ? "No matches." : "Your chats and recordings will show up here."}
+            No matches.
           </p>
         )}
       </div>
@@ -380,6 +394,7 @@ function Sidebar({
           role="button"
           tabIndex={0}
           aria-current={activeTab === "settings" ? "page" : undefined}
+          aria-label="Settings" title="Settings"
           onClick={() => setActiveTab("settings")}
           onKeyDown={activateOnKey}
         >

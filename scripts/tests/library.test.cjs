@@ -1,6 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { listLibraries, searchLibrary } = require("../search/library");
+const { listLibraries, searchLibrary, lookupSources } = require("../search/library");
 
 const feed = ["wiki", "coffee", "browse"].map(id =>
   '<entry><title>' + (id === "coffee" ? "Coffee Q&amp;A" : id) + '</title>' +
@@ -26,6 +26,17 @@ function fixture(t, items) {
   });
   return calls;
 }
+
+test("standalone lookup respects scope, empty results and missing full-text indexes", async t => {
+  const calls = fixture(t, item("/content/coffee/questions/1/coffee", "Coffee"));
+  assert.deepEqual(await lookupSources("water", []), { sources: [], warnings: [] });
+  assert.equal(calls.length, 0);
+  const missing = await lookupSources("water", ["browse"]);
+  assert.match(missing.warnings[0], /index unavailable/);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(await lookupSources("water", ["wiki"]), { sources: [], warnings: [] });
+  assert.deepEqual(calls.at(-1).searchParams.getAll("books.name"), ["wiki"]);
+});
 
 test("catalog discovers titles and distinguishes browse-only books", async t => {
   fixture(t);

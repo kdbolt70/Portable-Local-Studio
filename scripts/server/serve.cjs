@@ -12,7 +12,7 @@ const path     = require("path");
 const { spawn, spawnSync, execSync, exec, execFile } = require("child_process");
 const { comprehensiveWebSearch } = require("../search/core");
 const { allowLocalRequest, disabledVoiceRoute, disabledImageRoute, onlineQuery } = require("./local-policy.cjs");
-const { libraryCatalog, searchLibrary } = require("../search/library");
+const { libraryCatalog, searchLibrary, lookupSources } = require("../search/library");
 const { openPdf } = require("../search/collections");
 const { choiceFor, readChoice, resolveChoice, saveChoice } = require("./model-preference.cjs");
 const { protection, annotateInventory, checkTextFile, publishFile } = require("./model-protection.cjs");
@@ -6873,6 +6873,17 @@ async function getLlmfitRecommendations(useCase = "chat", limit = 10) {
     } catch {
       return json(res, 404, { error: "Original PDF unavailable. Check SOMA and the collection files." });
     }
+  }
+
+  if (req.url === "/api/library/search" && req.method === "POST") {
+    const body = await readJsonBody(req, res);
+    if (!body) return;
+    const { query, ids } = body;
+    if (typeof query !== "string" || !query.trim() || query.length > 500 ||
+        !Array.isArray(ids) || ids.length > 1000 || ids.some(id => typeof id !== "string" || id.length > 512)) {
+      return json(res, 400, { error: "Invalid library search." });
+    }
+    return json(res, 200, await lookupSources(query, [...new Set(ids)]));
   }
 
   if (req.url === "/api/library" && req.method === "GET") {

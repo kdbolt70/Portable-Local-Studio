@@ -76,10 +76,10 @@ export default function LibraryPicker({ selected, onChange, onClose, onQuestion 
                         Open {book.title} ↗
                       </a>}
                     {book.files && <details>
-                      <summary>{book.files.filter(f => f.role === "documents").length} searchable PDFs · {book.region} · {book.language.toUpperCase()} · Explore</summary>
+                      <summary>{book.indexed ?? book.files.filter(f => f.role === "documents").length} searchable PDFs · {book.region} · {book.language.toUpperCase()} · Explore</summary>
                       <p>{book.description}</p>
-                      <strong>Try a question</strong>
-                      {book.questions.map(question => (
+                      {book.searchable && <strong>Try a question</strong>}
+                      {book.searchable && book.questions.map(question => (
                         <button type="button" key={question} onClick={() => {
                           if (!selected.includes(book.id)) onChange([...selected, book.id]);
                           onQuestion(question);

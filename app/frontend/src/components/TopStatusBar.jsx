@@ -10,6 +10,7 @@ const cleanModelName = (name) => String(name || "").split(/[\\/]/).pop().replace
 const RUNTIME_LABELS = { image: "Image", text: "Chat" };
 
 function TopStatusBar({
+  showModel,
   theme,
   setTheme,
   sidebarVisible,
@@ -34,10 +35,11 @@ function TopStatusBar({
   }, []);
 
   useEffect(() => {
+    if (!showModel) return;
     refreshLoaded();
     const timer = setInterval(refreshLoaded, 3000);
     return () => clearInterval(timer);
-  }, [refreshLoaded]);
+  }, [refreshLoaded, showModel]);
 
   const unload = async (kind) => {
     setUnloading(kind);
@@ -89,7 +91,7 @@ function TopStatusBar({
           </button>
         )}
 
-        {loadedKinds.length === 0 ? (
+        {showModel && (loadedKinds.length === 0 ? (
           <div className="current-model-info status-pill">
             <div className="status-indicator offline" />
             <span>No model loaded</span>
@@ -112,7 +114,7 @@ function TopStatusBar({
               </button>
             </div>
           ))
-        )}
+        ))}
       </div>
 
       <div className="telemetry-group" style={{ position: "relative" }}>

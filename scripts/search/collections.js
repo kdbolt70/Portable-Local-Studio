@@ -5,7 +5,7 @@ const { createHash } = require("node:crypto");
 async function soma(command, args = [], options = {}) {
   try {
     const response = await fetch("http://127.0.0.1:15422/api/run", {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(command === "project.list" ? 5000 : 90000),
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(["project.list", "status"].includes(command) ? 5000 : 90000),
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ command, args, options }),
     });
@@ -58,7 +58,9 @@ async function collections(ids) {
   } catch {
     throw new Error("No verified document inventory. Check the Pepper launcher.");
   }
-  const { projects } = await soma("project.list");
+  // The catalog can show index progress. Opening a PDF only requires its approved project.
+  const { projects } = ids ? await soma("project.list") :
+    await soma("status").catch(() => soma("project.list"));
   const entries = [];
   const warnings = [];
   for (const [id, digest] of Object.entries(trusted)) {
@@ -66,7 +68,8 @@ async function collections(ids) {
     const matching = projects.filter(project => project.name === id);
     try {
       if (matching.length !== 1) throw new Error();
-      entries.push(await readCollection(matching[0], digest));
+      const collection = await readCollection(matching[0], digest);
+      entries.push({ ...collection, stats: matching[0].stats });
     } catch {
       warnings.push("Unavailable or changed collection: " + id);
     }
@@ -78,14 +81,20 @@ async function collections(ids) {
 async function listCollections() {
   const { entries, warnings } = await collections();
   const libraries = [];
-  for (const { root, manifest: m, files } of entries) {
+  for (const { root, manifest: m, files, stats } of entries) {
     try {
       for (const file of files.values()) await verifiedFile(root, file.path, file.sha256);
+      const hasCounts = Number.isInteger(stats?.lexical);
+      if (hasCounts && (stats.lexical !== m.documents.length || stats.pending || stats.failed)) {
+        warnings.push(m.name + " ? " + stats.lexical + " of " + m.documents.length +
+          " PDFs indexed, " + (stats.pending || 0) + " pending, " + (stats.failed || 0) + " failed. Refresh after indexing.");
+      }
       libraries.push({
-        id: "soma:" + m.id, title: m.name, provider: "soma", searchable: true,
+        id: "soma:" + m.id, title: m.name, provider: "soma", searchable: !hasCounts || stats.lexical > 0,
+        indexed: hasCounts ? stats.lexical : undefined,
         description: m.description, topics: m.topics, questions: m.exampleQuestions,
         region: m.region, language: m.language,
-        files: [...files.values()].map(({ title, publisher, url, role }) => ({ title, publisher, url, role })),
+        files: [...files.values()].map(({ title, publisher, url, role, path }) => ({ title, publisher, url, role, filename: path.split("/")[1] })),
       });
     } catch {
       warnings.push("Missing or changed PDF in " + m.name + ".");
@@ -102,14 +111,14 @@ async function openPdf(url) {
   return verifiedFile(collection.root, file.path, file.sha256);
 }
 
-async function searchCollections(query, ids) {
+async function searchCollections(query, ids, lexical = false) {
   const { entries } = await collections(ids);
   const passages = [];
   // Give every selected project a chance, even if another dominates the ranking.
   for (const { root, manifest, files } of entries) {
     const id = manifest.id;
-    const { results } = await soma("search.vector", [query], {
-      project: [id], limit: ids.length > 2 ? 1 : 2, format: "json", full: true,
+    const { results } = await soma(lexical ? "search.lexical" : "search.vector", [query], {
+      project: [id], limit: lexical ? 20 : ids.length > 2 ? 1 : 2, format: "json", full: true,
     });
     for (const hit of results) {
       const prefix = "soma://" + id + "/";

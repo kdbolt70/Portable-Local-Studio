@@ -1,6 +1,9 @@
 import { enabledScreen, features } from "./features";
 import { useState, useEffect, useRef, useCallback, useMemo, useSyncExternalStore } from "react";
 import { browserPreferences, createChatStore, defaultPrompt } from "./services/chatHistory";
+import { brand } from "./branding";
+import LibraryBrowser from "./components/LibraryBrowser";
+import "./styles/launcher.css";
 import Sidebar from "./components/Sidebar";
 import TopStatusBar from "./components/TopStatusBar";
 import Generator from "./components/Generator";
@@ -15,6 +18,8 @@ import "./App.css";
 // Screens live in the URL hash (#/chat, #/chat/<id>, #/images, ...) so a refresh
 // reopens the same screen and the browser's back/forward buttons work.
 const ROUTE_TO_TAB = Object.fromEntries(Object.entries({
+  home: "home",
+  library: "library",
   chat: "chat",
   images: "generator",
   transcribe: "speech",
@@ -26,7 +31,7 @@ const TAB_TO_ROUTE = Object.fromEntries(Object.entries(ROUTE_TO_TAB).map(([route
 
 function readRoute() {
   const [route, id] = window.location.hash.replace(/^#\/?/, "").split("/");
-  const tab = ROUTE_TO_TAB[route] || "chat";
+  const tab = ROUTE_TO_TAB[route] || "home";
   const conversationId = route === "chat" && id ? decodeURIComponent(id) : null;
   return { tab, conversationId };
 }
@@ -75,6 +80,19 @@ function App() {
 
   // Navigation
   const [activeTab, setActiveTab] = useState(() => readRoute().tab);
+
+  const [newChat, setNewChat] = useState(0);
+  const [lookup, setLookup] = useState(null);
+  const [recentSources, setRecentSources] = useState([]);
+  const openLibrary = query => {
+    if (query !== undefined) setLookup({ query });
+    setActiveTab("library");
+  };
+  const rememberSource = source => {
+    const item = { ...source, timestamp: Date.now() };
+    setRecentSources(prev => [item, ...prev.filter(row => row.url !== item.url)].slice(0, 5));
+  };
+  useEffect(() => { document.title = brand.title; }, []);
 
   // Prompts
   const [prompt, setPrompt] = useState("");
@@ -267,13 +285,30 @@ function App() {
   }, []);
   const [sidebarVisible, setSidebarVisible] = useState(() => {
     const saved = localStorage.getItem("sidebarVisible");
-    if (saved === null && window.matchMedia("(max-width: 660px)").matches) return false;
     return saved !== "false";
   });
 
   useEffect(() => {
     localStorage.setItem("sidebarVisible", String(sidebarVisible));
   }, [sidebarVisible]);
+
+  const [narrow, setNarrow] = useState(() => window.matchMedia("(max-width: 900px)").matches);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const drawer = useRef(null);
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 900px)");
+    const resize = () => { setNarrow(media.matches); setDrawerOpen(false); };
+    media.addEventListener("change", resize);
+    return () => media.removeEventListener("change", resize);
+  }, []);
+  useEffect(() => {
+    if (drawerOpen) drawer.current?.showModal();
+    else if (drawer.current?.open) {
+      drawer.current.close();
+      document.querySelector('.main-content [aria-label="Open sidebar"]')?.focus();
+    }
+  }, [drawerOpen]);
+  useEffect(() => { setDrawerOpen(false); }, [activeTab, dialog]);
 
   const [fontSize, setFontSize] = useState(() => {
     const saved = localStorage.getItem("fontSize");
@@ -650,18 +685,27 @@ function App() {
   // Tab contents are kept mounted to preserve loading/generation state when switching tabs
 
   const handleNewChat = useCallback(() => {
+    setDrawerOpen(false);
+    setNewChat(n => n + 1);
     setActiveConversationId(null);
     setActiveTab("chat");
   }, []);
 
-  const toggleSidebar = useCallback(() => setSidebarVisible((visible) => !visible), []);
+  const toggleSidebar = useCallback(() => {
+    if (narrow) setDrawerOpen(open => !open);
+    else setSidebarVisible(visible => !visible);
+  }, [narrow]);
 
   // Picking Images in the sidebar always lands on its start screen, even when it is already open
   const [imagesHomeSignal, setImagesHomeSignal] = useState(0);
-  const openTabFromSidebar = useCallback((tab) => {
+  const openTabFromSidebar = useCallback((tab, id) => {
+    setDrawerOpen(false);
+    if (tab === "chat") {
+      setActiveConversationId(current => id || current || conversations[0]?.id || null);
+    }
     if (tab === "generator") setImagesHomeSignal((n) => n + 1);
     setActiveTab(tab);
-  }, []);
+  }, [conversations]);
 
   // The top bar only shows outside a running conversation, so chats get the full height
   const [chatInThread, setChatInThread] = useState(false);
@@ -669,7 +713,7 @@ function App() {
 
   const sidebarContent = useMemo(() => (
     <Sidebar
-      collapsed={!sidebarVisible}
+      collapsed={!narrow && !sidebarVisible}
       onToggleSidebar={toggleSidebar}
       activeTab={activeTab}
       setActiveTab={openTabFromSidebar}
@@ -678,14 +722,13 @@ function App() {
       onNewChat={handleNewChat}
       conversations={conversations}
       activeConversationId={activeConversationId}
-      setActiveConversationId={setActiveConversationId}
       onDeleteConversation={handleDeleteConversation}
       speechTranscriptions={speechTranscriptions}
       selectedSpeechTranscript={selectedSpeechTranscript}
       setSelectedSpeechTranscript={setSelectedSpeechTranscript}
       onDeleteSpeechTranscription={handleDeleteSpeechTranscription}
     />
-  ), [sidebarVisible, toggleSidebar, activeTab, openTabFromSidebar, specs, telemetry, handleNewChat, conversations, activeConversationId, handleDeleteConversation, speechTranscriptions, selectedSpeechTranscript, handleDeleteSpeechTranscription]);
+  ), [narrow, sidebarVisible, toggleSidebar, activeTab, openTabFromSidebar, specs, telemetry, handleNewChat, conversations, activeConversationId, handleDeleteConversation, speechTranscriptions, selectedSpeechTranscript, handleDeleteSpeechTranscription]);
 
   // The status bar unloads models itself; keep the screens' view in step. The picked image
   // model stays selected so the next generate loads it again.
@@ -695,7 +738,11 @@ function App() {
   return (
     <div className="app-container">
       {/* Sidebar with Navigation Rail & Specs */}
-      {sidebarContent}
+      {narrow ? <dialog className="navigation-drawer" ref={drawer} aria-label="Navigation"
+        onCancel={event => { event.preventDefault(); setDrawerOpen(false); }}
+        onClick={event => { if (event.target === event.currentTarget) setDrawerOpen(false); }}>
+        {sidebarContent}
+      </dialog> : sidebarContent}
 
       {/* Main Panel */}
       <div className="main-content">
@@ -720,11 +767,12 @@ function App() {
         {showTopBar && (
         <TopStatusBar
           showAlert={showAlert}
+          showModel={activeTab !== "home" && activeTab !== "chat"}
           onImageUnloaded={handleImageUnloaded}
           onTextUnloaded={handleTextUnloaded}
           theme={theme}
           setTheme={setTheme}
-          sidebarVisible={sidebarVisible}
+          sidebarVisible={!narrow && sidebarVisible}
           onToggleSidebar={toggleSidebar}
         />
         )}
@@ -775,9 +823,15 @@ function App() {
           />
         </div>
 
-        <div style={{ display: activeTab === "chat" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
+        <LibraryBrowser visible={activeTab === "library"} lookup={lookup} onOpen={rememberSource} />
+        <div style={{ display: activeTab === "chat" || activeTab === "home" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
           <TextChat
-            visible={activeTab === "chat"}
+            visible={activeTab === "chat" || activeTab === "home"}
+            home={activeTab === "home"}
+            newChat={newChat}
+            openLibrary={openLibrary}
+            recentSources={recentSources}
+            rememberSource={rememberSource}
             specs={specs}
             showAlert={showAlert}
             showConfirm={showConfirm}
@@ -795,7 +849,7 @@ function App() {
             setIsLlmLoaded={setIsLlmLoaded}
             setActiveTab={setActiveTab}
             onThreadChange={setChatInThread}
-            sidebarVisible={sidebarVisible}
+            sidebarVisible={!narrow && sidebarVisible}
             onToggleSidebar={toggleSidebar}
           />
         </div>

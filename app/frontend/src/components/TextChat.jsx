@@ -1,3 +1,5 @@
+import Launcher from "./Launcher";
+import { brand } from "../branding";
 import { features } from "../features";
 import ChatDictation from "./ChatDictation";
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -116,6 +118,8 @@ const messageContainsImage = (message) => (
   message.content.some((item) => item?.type === "image_url" && item?.image_url?.url)
 );
 
+const emptyThread = [];
+
 function TextChat({ 
   specs, 
   showAlert, 
@@ -134,6 +138,7 @@ function TextChat({
   setIsLlmLoaded,
   setActiveTab,
   onThreadChange,
+  home, newChat, openLibrary, recentSources, rememberSource,
   visible = true,
   sidebarVisible = true,
   onToggleSidebar
@@ -150,12 +155,18 @@ function TextChat({
   const inventoryVersion = useRef(0);
   const [status, setStatus] = useState({ ready: false, running: false, settings: {} });
   const selectedModel = status.ready ? status.settings?.model : "";
-  const [messages, setMessages] = useState([]);
-  const [input, setInput] = useState("");
+  const [threadMessages, setMessages] = useState([]);
+  const messages = home ? emptyThread : threadMessages;
+  // Home starts a fresh conversation without replacing the thread Chat resumes.
+  const [search, setSearch] = useState(false);
+  const [searchDraft, setSearchDraft] = useState("");
+  const homeInput = useState("");
+  const chatInput = useState("");
+  const [input, setInput] = home ? homeInput : chatInput;
+  const [, setChatInput] = chatInput;
   const [dictating, setDictating] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
   const [useWebSearch, setUseWebSearch] = useState(false);
-  useEffect(() => { setUseWebSearch(false); }, [activeConversationId]);
   const [showLibrary, setShowLibrary] = useState(false);
   const [libraryIds, setLibraryIds] = useState([]);
   const [webTimeFilter, setWebTimeFilter] = useState("any");
@@ -208,7 +219,18 @@ function TextChat({
   // Debounced stats: only update stats pill every 250ms
   const statsDebounceRef = useRef(null);
 
-  const [attachments, setAttachments] = useState([]);
+  const homeFiles = useState([]);
+  const chatFiles = useState([]);
+  const [attachments, setAttachments] = home ? homeFiles : chatFiles;
+  const [, setChatFiles] = chatFiles;
+  useLayoutEffect(() => {
+    setChatInput("");
+    setChatFiles([]);
+  }, [activeConversationId, newChat]);
+  useLayoutEffect(() => {
+    setUseWebSearch(false);
+    setShowLibrary(false);
+  }, [home, activeConversationId, newChat]);
   const fileInputRef = useRef(null);
   const supportsVision = Boolean(status.ready && status.settings?.supportsVision);
   const supportsThinking = Boolean(status.ready && status.settings?.supportsThinking);
@@ -228,7 +250,7 @@ function TextChat({
 
   useLayoutEffect(() => {
     resizeComposerInput();
-  }, [input, resizeComposerInput]);
+  }, [input, resizeComposerInput, visible, home, search, loadingModel]);
 
   const isImage = (file) => {
     return /\.(jpe?g|png|webp)$/i.test(file.name) || file.type.startsWith("image/");
@@ -529,7 +551,7 @@ function TextChat({
       if (model) {
         const warnings = switchWarnings(model, {
           images: messages.some(messageContainsImage) || attachments.some(a => a.type === "image"),
-          tokens: tokenUsage.total_tokens + estimateTokens(input),
+          tokens: contextUsed + estimateTokens(input),
           contextSize: textSettings?.contextSize,
         });
         const image = await getBackendStatus().catch(() => null);
@@ -559,7 +581,7 @@ function TextChat({
         if (cancelLoad.current) return;
         setStatus({ ...result, running: true });
         if (result.warning) showAlert({ title: "Model loaded", message: result.warning });
-        else if (tokenUsage.total_tokens + estimateTokens(input) >= result.settings.contextSize) {
+        else if (contextUsed + estimateTokens(input) >= result.settings.contextSize) {
           showAlert({ title: "Chat may be too long", message: "The loaded context is smaller than this estimated chat. Increase context in Settings or start a new chat. Your history is still here." });
         }
       } else {
@@ -595,15 +617,16 @@ function TextChat({
     setUnloadPending(true);
   };
 
-  const handleNewChat = () => {
-    setActiveConversationId(null);
+  const resume = id => {
+    setActiveConversationId(id);
+    setActiveTab("chat");
   };
 
   const sendMessage = async () => {
     const text = input.trim();
     const hasAttachments = attachments.length > 0;
     if (!historySession || dictating || (!text && !hasAttachments) || isBusy || switching.current || !status.ready) return;
-    if (isRemoved(activeConversationId)) return;
+    if (!home && isRemoved(activeConversationId)) return;
     if (!supportsVision && attachments.some(a => a.type === "image")) {
       showAlert({ title: "Image attached", message: "Choose a model with Images or remove the image before sending." });
       return;
@@ -616,7 +639,7 @@ function TextChat({
       const confirmed = await showConfirm({
         title: "Search the web?",
         message: <>
-          DuckDuckGo receives the text below. Pepper may also visit result pages.
+          DuckDuckGo receives the text below. {brand.name} may also visit result pages.
           <label className="web-query-review">Search text
             <textarea autoFocus spellCheck={false} autoComplete="off" rows={4} maxLength={300}
               defaultValue={query} onChange={e => { query = e.target.value; }} />
@@ -635,11 +658,11 @@ function TextChat({
     }
     setShowLibrary(false);
 
-    let convId = activeConversationId;
+    let convId = home ? null : activeConversationId;
     let isNew = false;
     if (!convId || !conversations.some(c => c.id === convId)) {
       convId = "chat_" + crypto.randomUUID();
-      setActiveConversationId(convId);
+      resume(convId);
       isNew = true;
     }
 
@@ -703,6 +726,7 @@ function TextChat({
     const requestConversationMessages = [...historyForModel(messages, supportsVision), { role: "user", content: requestUserMessageContent }];
     followGenerationRef.current = true;
     setMessages(nextMessages);
+    if (home) setAttachments([]);
     setInput("");
     setIsBusy(true);
 
@@ -935,9 +959,9 @@ function TextChat({
   const hasMessages = messages.length > 0;
   // Shows what is actually loaded, not just what was last chosen
   const contextMax = status.settings?.contextSize || 4096;
-  const contextUsed = tokenUsage.total_tokens || 0;
+  const contextUsed = home ? 0 : tokenUsage.total_tokens || 0;
   const contextPercent = Math.min(100, Math.round((contextUsed / contextMax) * 100));
-  const composerPlaceholder = dictating ? "Your words will appear here for review" : status.ready ? "Ask anything" : "Select a model to start chatting";
+  const composerPlaceholder = dictating ? "Your words will appear here for review" : home ? "What would you like to know?" : status.ready ? "Ask anything" : "Select a model to start chatting";
 
   const homeSuggestions = [
     ...(status.ready ? [
@@ -1041,7 +1065,7 @@ function TextChat({
               aria-expanded={showLibrary} disabled={isBusy} onClick={() => setShowLibrary(value => !value)}
               title="Choose offline collections. Library search turns off Web.">
               <Library size={15} />
-              <span>Library{libraryIds.length ? ` · ${libraryIds.length}` : ""}</span>
+              <span>Sources{libraryIds.length ? ` · ${libraryIds.length}` : ""}</span>
               <ChevronDown size={13} />
             </button>
             <button
@@ -1079,7 +1103,7 @@ function TextChat({
               onSelect={handleModelChange} onOpen={() => refreshModels().catch(() => {})}
               onManage={() => setActiveTab?.("models")} />}
             {features.chatDictation && visible && (
-              <ChatDictation key={activeConversationId || "new"} disabled={isBusy}
+              <ChatDictation key={home ? "home" : activeConversationId || newChat} disabled={isBusy}
                 setActive={setDictating} setInput={setInput} textareaRef={textareaRef} showAlert={showAlert} />
             )}
 
@@ -1107,8 +1131,19 @@ function TextChat({
 
   return (
     <div className="text-chat-layout">
-      <section className="text-chat-main" aria-label="Chat">
-        {loadingModel ? (
+      <section className="text-chat-main" aria-label={home ? "Home" : "Chat"}>
+        {home ? (
+          <Launcher composer={loadingModel ? (
+            <div className="chat-loading" role="status">
+              Loading {loadingModel}
+              <button type="button" className="btn" disabled={unloadPending} onClick={handleCancelLlmLoad}>
+                {unloadPending ? "Unload queued" : "Unload when ready"}
+              </button>
+            </div>
+          ) : composer} search={search} setSearch={setSearch} draft={searchDraft} setDraft={setSearchDraft}
+            openLibrary={openLibrary} conversations={conversations} resume={resume}
+            recentSources={recentSources} rememberSource={rememberSource} dictating={dictating} />
+        ) : loadingModel ? (
           <div className="chat-home">
             <div className="chat-loading" role="status">
               <LoaderCircle className="progress-spinner" size={28} aria-hidden="true" />
