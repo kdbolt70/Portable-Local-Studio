@@ -17,7 +17,7 @@ import {
 } from "../services/api";
 import katex from "katex";
 import { useModelAdvice } from "./ModelAdvice";
-import { startPreferred, checkedOptions } from "../services/modelAdvice";
+import { startPreferred, checkedOptions, draftAdjustment, fitAdvisory } from "../services/modelAdvice";
 import ChatModelPicker from "./ChatModelPicker";
 import { modelName, historyForModel, switchWarnings, loadSelection } from "../services/chatModels";
 import LibraryPicker from "./LibraryPicker";
@@ -578,13 +578,16 @@ function TextChat({
   const advice = useModelAdvice(visible && !loadingModel && !status.running && !isBusy, models, selectedModel, textSettings, recommendationChoice[0]);
   const candidate = models.find(model => model.filename === advice.report?.startupRanking?.[0]);
   const previous = models.find(model => model.filename === preference?.filename);
+  const savedFit = previous && advice.rowFor(previous);
+  const showFit = !status.ready && !status.running && !inventoryError && fitAdvisory(previous, savedFit);
+  const adjustment = showFit && draftAdjustment(savedFit);
   const manual = loading?.mode === "manual";
   // A pending question belongs to the draft and thread it came from.
   useEffect(() => () => {
     if (submitting.current) loadController.current?.abort();
   }, [home, activeConversationId, newChat, visible]);
 
-  async function ensureReady() {
+  async function ensureReady({ preload = false, adjustment } = {}) {
     if (switching.current || isBusy || !loading) return;
     if (status.ready && !loading.minutes) {
       if (preference && preference.filename !== selectedModel) {
@@ -614,7 +617,7 @@ function TextChat({
       setLoadingModel(previous?.filename || candidate?.filename || "Checking memory");
       const report = await getModelFit(advice.request, signal);
       const result = await startPreferred({
-        report, models, preference, fallback: loading.fallback, signal,
+        report, models, preference, fallback: loading.fallback, signal, preload, adjustment,
         async start(filename, options, verify) {
           setLoadingModel(filename);
           const notice = options.modelFallback ? "Trying a fallback model. " : "";
@@ -631,6 +634,7 @@ function TextChat({
         },
       });
       signal.throwIfAborted();
+      if (!result && preload) return;
       if (!result.ready) throw Error("Check the model in Models and retry.");
       setStatus({ ...result, running: true });
       return result;
@@ -652,7 +656,7 @@ function TextChat({
   useEffect(() => {
     if (!loading || !startup.current) return;
     startup.current = false;
-    if (loading.mode === "preload" && !status.ready && !status.running) ensureReady();
+    if (loading.mode === "preload" && !status.ready && !status.running) ensureReady({ preload: true });
   }, [loading]);
 
   const handleModelChange = async (filename, advice) => {
@@ -1161,17 +1165,29 @@ function TextChat({
           <button type="button" className="btn" disabled={unloadPending} onClick={handleCancelLlmLoad}>Cancel</button>
         </> : error && (!status.ready || mismatch) ? <>
           <span>Unable to start AI. {error}</span>
-          {!mismatch && <button type="button" className="btn" onClick={inventoryError ? refreshModels : ensureReady}>Retry</button>}
+          {!mismatch && !showFit && <button type="button" className="btn" onClick={inventoryError ? refreshModels : () => ensureReady()}>Retry</button>}
           <button type="button" className="btn" onClick={() => setActiveTab("models")}>Models</button>
         </> : status.ready ? <>
           AI ready · {activeName} · {status.settings.backendMode}
           {status.settings.modelFallback && " (fallback model)"}
           {(status.settings.cpuRetry || status.settings.backendFallbacks?.length > 0) && " (fallback backend or settings)"}
-        </> : cancelled && !manual ? "Startup cancelled. Your draft is safe." : manual ? <>
+        </> : cancelled && !manual ? "Startup cancelled. Your draft is safe." : showFit ? null : manual ? <>
           <span>Load a model before sending.</span>
-          <button type="button" className="btn" onClick={ensureReady}>Load</button>
-        </> : "AI will start automatically when you send a message."}
+          <button type="button" className="btn" onClick={() => ensureReady()}>Load</button>
+        </> : home ? null : "AI will start automatically when you send a message."}
       </div>
+      {showFit && <div className="chat-resume fit-advisory" role="group" aria-label="Model loading options">
+        <span>{modelName(previous)} {savedFit.fit === "tight" ? "may leave little" : "may need more"} {savedFit.reason === "vram" ? "GPU memory" : "system memory"}{savedFit.fit === "unlikely" ? " than is available" : ""}.
+          {manual ? " You can still load it with your current settings." : " Send to try your current settings."}
+          {adjustment && <> Try <strong>{adjustment.label}</strong> for this load.</>}
+        </span>
+        {adjustment && <button type="button" className="btn"
+          onClick={() => ensureReady({ adjustment: { filename: previous.filename, suggestion: savedFit.suggestion } })}>
+          Apply suggested settings
+        </button>}
+        <button type="button" className="btn" onClick={() => handleModelChange("automatic")}>Use Automatic</button>
+        <button type="button" className="btn" onClick={() => handleModelChange(previous.filename)}>Load manually</button>
+      </div>}
       {attachments.length > 0 && (
         <div className="chat-attachments">
           {attachments.map((att) => (
@@ -1299,7 +1315,7 @@ function TextChat({
                 onClick={() => sendMessage()}
                 disabled={!historySession || dictating || (!input.trim() && attachments.length === 0) || isBusy || !loading || (manual && !status.ready)}
                 aria-label="Send message"
-                title="Send message"
+                title={home && !manual && !status.ready ? "AI will start automatically when you send a message." : "Send message"}
               >
                 <ArrowUp size={18} strokeWidth={2.25} />
               </button>

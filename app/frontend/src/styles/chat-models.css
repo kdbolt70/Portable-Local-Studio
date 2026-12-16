@@ -91,6 +91,14 @@
   overflow-wrap: anywhere;
 }
 .chat-resume .btn { max-width: 100%; white-space: normal; height: auto; padding-block: 7px; }
+.fit-advisory {
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  background: var(--sidebar-bg);
+  line-height: 1.45;
+}
+.fit-advisory > span { flex-basis: 100%; }
 .chat-start-options {
   width: min(100%, 800px);
   overflow-y: auto;

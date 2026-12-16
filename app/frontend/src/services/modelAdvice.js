@@ -109,18 +109,44 @@ export async function checkedOptions(advice, filename, fetchFit) {
   return { ...expected, automatic: true };
 }
 
-// Use only the server's ranked, fitted profiles. Never promote a manual-only row.
-export async function startPreferred({ report, models, preference, fallback, start, signal }) {
+function selectable(model) {
+  return model?.eligibility?.manual && !model.eligibility.warning && !model.changed && !model.missing &&
+    !model.linkedFrom && model.catalog?.status !== "restricted";
+}
+
+export function fitAdvisory(model, row) {
+  return selectable(model) && row?.filename === model.filename &&
+    ["tight", "unlikely"].includes(row.fit);
+}
+
+// An explicit choice may exceed the estimate. Automatic and unattended loads
+// still need a fitted configuration, and only a user action applies a hint.
+export async function startPreferred({ report, models, preference, fallback, start, signal, preload = false, adjustment }) {
   if (report.snapshot?.activeModel) throw Error("Unload the active model and retry.");
   if (preference) {
     const model = models.find(item => item.filename === preference.filename);
     const row = report.models.find(item => item.filename === preference.filename);
     const compatible = row?.configuration?.settings || row?.startupSettings;
-    if (!model || model.eligibility?.warning || !model.eligibility?.manual || (!compatible && row?.fit !== "fits")) {
-      throw Error("Check this model's fit and load it manually in the model menu.");
+    const advisory = fitAdvisory(model, row);
+    if (!selectable(model) || (!compatible && row?.fit !== "fits" && !advisory)) {
+      throw Error("Review this model in the model menu and load it manually.");
     }
-    return start(model.filename, { ...(row.fit === "fits" ? {} : compatible), rememberSelection: true },
-      model.identity === "catalog");
+    let options = row.fit === "fits" ? {} : compatible;
+    if (adjustment) {
+      const latest = advisory && draftAdjustment(row);
+      if (!latest || adjustment.filename !== model.filename || Object.keys(row.suggestion).length !== Object.keys(adjustment.suggestion).length ||
+          Object.entries(row.suggestion).some(([key, value]) => adjustment.suggestion[key] !== value)) {
+        throw Error("The suggested settings changed. Review the latest estimate and retry.");
+      }
+      options = latest.apply({});
+    } else if (advisory && !preload) {
+      options = {};
+    } else if (!options) {
+      // Defer an oversized preload until the user sends or chooses a load action.
+      return null;
+    }
+    signal.throwIfAborted();
+    return start(model.filename, { ...options, rememberSelection: true }, model.identity === "catalog");
   }
   const ranking = report.startupRanking ?? report.ranking;
   let failure;

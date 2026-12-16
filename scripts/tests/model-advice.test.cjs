@@ -139,3 +139,30 @@ test("a saved choice with uncertain fit needs review and cannot use another winn
   manual.eligibility.warning = "Experimental";
   await assert.rejects(startPreferred(request), /manually/);
 });
+
+test("saved models can exceed memory estimates without silently changing settings or preloading", async () => {
+  const { startPreferred } = await ui;
+  const preference = { filename: "large.gguf", identity: "catalog", eligibility: { manual: true } };
+  const row = { filename: preference.filename, suggestion: { gpuLayers: 12 } };
+  const input = { preference, models: [preference], report: { models: [row] },
+    signal: new AbortController().signal, start: async (...args) => args };
+  for (const fit of ["tight", "unlikely"]) {
+    row.fit = fit;
+    assert.equal(await startPreferred({ ...input, preload: true }), null);
+    assert.deepEqual(await startPreferred(input), [row.filename, { rememberSelection: true }, true]);
+    const adjustment = { filename: row.filename, suggestion: { gpuLayers: 12 } };
+    assert.deepEqual(await startPreferred({ ...input, adjustment }), [row.filename,
+      { gpuLayers: 12, performanceProfile: "custom", rememberSelection: true }, true]);
+    adjustment.suggestion.gpuLayers = 6;
+    await assert.rejects(startPreferred({ ...input, adjustment }), /changed/);
+  }
+  row.configuration = { settings };
+  assert.deepEqual(await startPreferred(input), [row.filename, { rememberSelection: true }, true]);
+  assert.deepEqual(await startPreferred({ ...input, preload: true }),
+    [row.filename, { ...settings, rememberSelection: true }, true]);
+  for (const change of [{ missing: true }, { changed: true }, { catalog: { status: "restricted" } },
+      { eligibility: { manual: true, warning: "Review" } }]) {
+    await assert.rejects(startPreferred({ ...input, models: [{ ...preference, ...change }] }), /manually/);
+  }
+  await assert.rejects(startPreferred({ ...input, preference: null }), /No reviewed model/);
+});
