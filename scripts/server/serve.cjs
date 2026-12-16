@@ -53,6 +53,8 @@ let PORT_TTS = PREFERRED_TTS_PORT;
 const MAX_JSON_BODY_BYTES = 64 * 1024 * 1024;
 const SERVER_BUILD = "text-image-v1";
 const ROOT    = path.join(__dirname, "..", "..");
+const { sessionKey: computeSessionKey, readiness } = require("./session-check.cjs");
+const sessionKey = computeSessionKey(ROOT, process.env.PEPPER_ROOT);
 const DIST    = path.join(ROOT, "app", "dist");
 const TOOLS   = path.join(ROOT, "app", "tools");
 const osPlatform = process.platform;
@@ -5847,6 +5849,57 @@ const probeFit = createFitProbe(LLM_MODELS);
 let fitting = false;
 const getLlmfitRecommendations = require("./llmfit.cjs").createRecommender(ROOT);
 
+// A stop command must target the same process it inspected, even if another
+// Studio binds this port in between. The instance ID is not authentication.
+const instanceId = require("node:crypto").randomUUID();
+let stopping = false;
+let writesInFlight = 0;
+
+function busyReason() {
+  if (activeChats) return "a chat response";
+  if (downloadState.active) return "a download";
+  if (personal.busy()) return "document processing";
+  if (speechTranscriptionState.active) return "transcription";
+  if (verifyingModel) return "model verification";
+  if (fitting) return "a model fit check";
+  if (writesInFlight) return "a pending request";
+  return "";
+}
+
+async function releaseWorkers() {
+  clearTimeout(idleTimer);
+  await Promise.all([llmOperationQueue, speechOperationQueue, ttsOperationQueue]);
+  const worker = llmProc;
+  await killBackend();
+  await killOpenVinoWorker();
+  await killLlm();
+  await stopSpeech();
+  await stopTts();
+  if (worker && worker.exitCode === null && worker.signalCode === null) {
+    throw Error("The text worker has not exited. Check its status before restarting.");
+  }
+}
+
+async function shutdown(req, res) {
+  if (req.method !== "POST" || req.headers.origin || req.headers["sec-fetch-site"] ||
+      req.headers["x-pepper-instance"] !== instanceId) {
+    return json(res, 403, { error: "Use the matching local stop command." });
+  }
+  const busy = busyReason();
+  if (busy) return json(res, 409, { error: "Wait for " + busy + " to finish, then retry." });
+  stopping = true;
+  try {
+    await releaseWorkers();
+  } catch (error) {
+    stopping = false;
+    return json(res, 500, { error: error.message });
+  }
+  // Close the listener before replying. Let outstanding reads finish.
+  server.close(() => process.exit(0));
+  res.setHeader("Connection", "close");
+  json(res, 200, { ok: true });
+}
+
 const server = http.createServer(async (req, res) => {
   res.setHeader("Referrer-Policy", "no-referrer");
   res.setHeader("X-Frame-Options", "DENY");
@@ -5855,6 +5908,18 @@ const server = http.createServer(async (req, res) => {
   if (!allowLocalRequest(req, PORT_FRONTEND)) {
     return json(res, 403, { ok: false, error: "Open Pepper using its local Studio address." });
   }
+  if (stopping) return json(res, 503, { error: "Pepper is shutting down." });
+  if (req.url === "/api/shutdown") return shutdown(req, res);
+  const writing = !["GET", "HEAD", "OPTIONS"].includes(req.method);
+  if (writing) writesInFlight++;
+  try {
+    return await handleRequest(req, res);
+  } finally {
+    if (writing) writesInFlight--;
+  }
+});
+
+async function handleRequest(req, res) {
   if (disabledVoiceRoute(req.url)) {
     return json(res, 404, { ok: false, error: "Voice synthesis is disabled in Pepper." });
   }
@@ -5872,6 +5937,24 @@ const server = http.createServer(async (req, res) => {
   }
 
   // ── Management API ────────────────────────────────────────────────────────
+  // Avoid the diagnostic write tests and recursive size scans on routine polls.
+  if (req.url === "/api/readiness" && req.method === "GET") {
+    const library = await libraryHealth();
+    const storage = modelStorageAvailable() && fs.existsSync(LLM_MODELS);
+    let backend = false, count = 0;
+    if (storage && !llmProc) {
+      try {
+        backend = !!getLlmBackend();
+        count = modelInventory(loadCatalog(LLM_MODELS)).models.filter(m => m.eligibility.manual).length;
+      } catch { /* Still report Library availability if storage changed mid-check. */ }
+    }
+    return json(res, 200, readiness({
+      frontend: fs.existsSync(path.join(DIST, "index.html")), storage, backend, count,
+      loaded: llmReady && (llmSettings.displayName || llmSettings.model),
+      starting: !!llmProc, failed: !!llmError,
+    }, library));
+  }
+
   // GET /api/health
   if (req.url === "/api/health" && req.method === "GET") {
     return json(res, 200, await getHealth());
@@ -5934,6 +6017,10 @@ const server = http.createServer(async (req, res) => {
       unloading: backendUnloadState,
       settings: currentSettings,
       build: SERVER_BUILD,
+      sessionKey,
+      instanceId,
+      processId: process.pid,
+      busy: busyReason(),
     });
   }
 
@@ -7445,7 +7532,7 @@ async function benchmarkLlmModel(settings = {}) {
     res.writeHead(200, { "Content-Type": mime });
     res.end(data);
   });
-});
+}
 
 server.timeout = 0; // Disable socket timeout for large model uploads/downloads
 
@@ -7461,10 +7548,28 @@ server.listen(PORT_FRONTEND, "127.0.0.1", () => {
   console.log("  ============================================================");
   console.log("");
 
+  // Only launchers request a browser. A failed bind never reaches this callback.
+  if (process.platform === "win32" && process.argv.includes("--open-browser")) {
+    const url = "http://127.0.0.1:" + PORT_FRONTEND + "/";
+    execFile("rundll32.exe", ["url.dll,FileProtocolHandler", url], { windowsHide: true }, error => {
+      if (error) console.warn("Open Pepper in your browser at " + url);
+    });
+  }
   // Do not auto-start backend; wait for selection from the Web UI
   console.log("  [backend] Ready. Waiting for model load request from the webapp...");
 });
 
 // Graceful shutdown
-process.on("SIGINT",  async () => { await killBackend(); await killOpenVinoWorker(); await killLlm(); await stopSpeech(); await stopTts(); process.exit(0); });
-process.on("SIGTERM", async () => { await killBackend(); await killOpenVinoWorker(); await killLlm(); await stopSpeech(); await stopTts(); process.exit(0); });
+async function stopFromConsole() {
+  if (stopping) return;
+  stopping = true;
+  try {
+    await releaseWorkers();
+    process.exit(0);
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
+}
+process.on("SIGINT", stopFromConsole);
+process.on("SIGTERM", stopFromConsole);

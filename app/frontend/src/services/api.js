@@ -78,6 +78,8 @@ export function normalizeModel(model) {
   };
 }
 
+const outdatedServer = "This page and the local Pepper server may be different versions. Save your work, stop Pepper, launch it again and refresh the page.";
+
 async function readJsonResponse(res, fallbackMessage = "The local server returned an invalid response.") {
   const text = await res.text();
   let data = {};
@@ -85,12 +87,12 @@ async function readJsonResponse(res, fallbackMessage = "The local server returne
     data = JSON.parse(text || "{}");
   } catch (_) {
     const looksLikeHtml = text.trim().startsWith("<!doctype") || text.trim().startsWith("<html");
-    throw new Error(looksLikeHtml ? "The local server is serving an older frontend/API. Restart the image generator." : fallbackMessage);
+    throw new Error(looksLikeHtml ? outdatedServer : fallbackMessage);
   }
 
   if (!res.ok || data.ok === false) {
     if (data.error === "Unknown API endpoint") {
-      throw new Error("Restart the image generator so the local server loads the latest API.");
+      throw new Error(outdatedServer);
     }
     throw Object.assign(new Error(data.error || "Request failed (HTTP " + res.status + ")"), { code: data.code });
   }

@@ -395,7 +395,7 @@ function createPersonal(root, makeSoma = personalSoma) {
       return { state: failed || pending || workerError ? "limited" : eligible ? "ready" : "empty", eligible, pending, failed };
     } finally { db.close(); }
   }
-  return { list, change, upload, lookup, handle, drain, health };
+  return { list, change, upload, lookup, handle, drain, health, busy: () => Boolean(timer || worker || incoming.size) };
 }
 
 const personal = createPersonal(path.resolve(process.env.PEPPER_ROOT || path.join(__dirname,"../../..")));

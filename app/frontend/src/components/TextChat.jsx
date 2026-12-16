@@ -731,7 +731,8 @@ function TextChat({
       await refreshModels();
       if (!cancelLoad.current) setStartError(err.message);
       if (!cancelLoad.current) showAlert({
-        title: model ? "Could not load " + modelName(model) : "Could not unload model",
+        title: filename === "automatic" ? "Could not switch to Automatic" :
+          model ? "Could not load " + modelName(model) : "Could not unload model",
         message: err.message || String(err), danger: true,
       });
     } finally {
