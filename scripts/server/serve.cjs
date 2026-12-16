@@ -13,7 +13,7 @@ const path     = require("path");
 const { spawn, spawnSync, execSync, exec, execFile } = require("child_process");
 const { comprehensiveWebSearch } = require("../search/core");
 const { allowLocalRequest, disabledVoiceRoute, disabledImageRoute, onlineQuery } = require("./local-policy.cjs");
-const { libraryCatalog, libraryChat, lookupSources, libraryHealth } = require("../search/library");
+const { homeLibrary, libraryCatalog, libraryChat, lookupSources, libraryHealth } = require("../search/library");
 const { openPdf } = require("../search/collections");
 const { personal } = require("../search/personal.cjs");
 const { choiceFor, hostPreferences, resolveChoice } = require("./model-preference.cjs");
@@ -6928,6 +6928,9 @@ async function benchmarkLlmModel(settings = {}) {
     return json(res, 200, await lookupSources(query, [...new Set(ids)], start));
   }
 
+  if (req.url === "/api/library/home" && req.method === "GET") {
+    return json(res, 200, await homeLibrary());
+  }
   if (req.url === "/api/library/health" && req.method === "GET") {
     return json(res, 200, await libraryHealth());
   }

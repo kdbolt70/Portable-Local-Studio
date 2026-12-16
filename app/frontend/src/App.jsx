@@ -89,8 +89,8 @@ function App() {
     window.addEventListener("personal-removed", remove);
     return () => window.removeEventListener("personal-removed", remove);
   }, []);
-  const openLibrary = query => {
-    if (query !== undefined) setLookup({ query });
+  const openLibrary = (query, scope) => {
+    if (query !== undefined) setLookup({ query, scope });
     setActiveTab("library");
   };
   const rememberSource = source => {

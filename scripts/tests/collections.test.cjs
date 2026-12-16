@@ -52,6 +52,27 @@ async function fixture(t) {
   return mock;
 }
 
+test("Home checks manifests without reading PDFs or searching and tolerates individual failures", async t => {
+  const m = await fixture(t);
+  const { homeLibrary } = require("../search/library");
+  t.mock.method(require("../search/personal.cjs").personal, "documentCount", async () => 2);
+  const read = fs.readFile;
+  const reads = [];
+  t.mock.method(fs, "readFile", (file, ...args) => { reads.push(file); return read(file, ...args); });
+  const result = await homeLibrary();
+  assert.equal(result.partial, false);
+  assert.deepEqual(result.libraries.map(b => b.id), ["soma:guide", "wiki", "personal:all"]);
+  assert.equal(result.libraries[0].count, 1);
+  assert.equal(result.libraries[0].files, undefined);
+  assert.ok(!reads.includes(m.pdf));
+  await fs.unlink(m.pdf);
+  m.noSites = true;
+  const partial = await homeLibrary();
+  assert.equal(partial.partial, true);
+  assert.deepEqual(partial.libraries.map(b => b.id), ["personal:all"]);
+  assert.deepEqual(m.calls, []);
+});
+
 test("health checks approved collections with a scoped lexical query only", async t => {
   const m = await fixture(t);
   m.projects[0].stats = { lexical:1, pending:0, failed:0 };

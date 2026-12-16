@@ -13,6 +13,43 @@ export const fileSize = bytes => bytes < 1024 ? bytes + " B" : bytes < 1048576 ?
 export const plainQuery = query => query.replace(/^"(.+)"$/, "$1").trim();
 export const count = (n, noun) => n.toLocaleString() + " " + noun + (n === 1 ? "" : "s");
 
+export function featuredSources(books) {
+  const rank = book => book.provider === "personal" ? 3 : book.featured === true ? 0 :
+    categoryOf(book) === "curated" && book.description ? 1 : 2;
+  const candidates = books.filter(book => book?.id && book.title?.trim() &&
+    !/\.(zim|pdf)$/i.test(book.title.trim()) && book.available !== false &&
+    (categoryOf(book) === "websites" || book.count > 0));
+  candidates.sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title, "en") || a.id.localeCompare(b.id));
+  const cards = [];
+  for (const book of candidates) {
+    if (cards.some(item => item.id === book.id ||
+      item.title.trim().toLowerCase() === book.title.trim().toLowerCase())) continue;
+    cards.push(book);
+    if (cards.length === 4) break;
+  }
+  return cards;
+}
+
+// Short labels for known manifests. Inventory alone determines which cards exist.
+const topics = new Map([
+  ["soma:power-outages", ["Blackouts and backup generators", "Help me plan for a power outage."]],
+  ["soma:household-emergency-planning", ["Supply kits and family contact plans", "Help me make a family emergency plan."]],
+  ["soma:emergency-food-safety", ["Groceries after outages and floods", "Help me organize my pantry."]],
+  ["soma:emergency-water-hygiene", ["Water storage and hand hygiene", "How much water should I store?"]],
+  ["soma:disaster-recovery", ["Returning home and cleaning up mold", "Help me make a home cleanup checklist."]],
+]);
+
+export function homeDetail(book) {
+  return topics.get(book.id)?.[0] || book.description || (categoryOf(book) === "websites"
+    ? siteDetails(book) || "Offline website" : count(book.count, "document"));
+}
+
+export function homePrompts(cards) {
+  const example = cards.map(book => topics.get(book.id)?.[1]).find(Boolean);
+  return [example || "Explain how solar panels work.", "Help me create a household inventory.",
+    "Draft a weekly meal plan."];
+}
+
 export function siteDetails(book) {
   let language = book.language;
   if (language) {

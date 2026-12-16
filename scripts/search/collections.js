@@ -99,6 +99,27 @@ async function collections(ids) {
   return { entries, warnings };
 }
 
+// Home checks only approved manifest entries and file metadata. Full Library
+// and original-file access still verify the contents independently.
+async function collectionSummary() {
+  const { entries, warnings } = await collections();
+  const libraries = [];
+  for (const { root, manifest, files } of entries) {
+    if (!files.size) continue;
+    try {
+      for (const record of files.values()) {
+        const file = path.join(root, record.path);
+        const stat = await fs.stat(file);
+        if (!stat.isFile() || await fs.realpath(file) !== file ||
+            (Number.isInteger(record.bytes) && record.bytes !== stat.size)) throw Error();
+      }
+      libraries.push({ id: "soma:" + manifest.id, provider: "soma", type: manifest.type,
+        title: manifest.name, description: manifest.description, count: files.size });
+    } catch { warnings.push("Collection unavailable."); }
+  }
+  return { libraries, warnings };
+}
+
 async function listCollections(refresh = true) {
   const { entries, warnings } = await collections();
   const libraries = [];
@@ -278,4 +299,4 @@ async function collectionHealth() {
     count: libraries.length, indexed: libraries.reduce((n,b) => n + (b.indexed || 0), 0), warnings };
 }
 
-module.exports = { listCollections, searchCollections, lookupDocuments, openPdf, collectionHealth };
+module.exports = { collectionSummary, listCollections, searchCollections, lookupDocuments, openPdf, collectionHealth };

@@ -9,6 +9,23 @@ const book = { id: "soma:manuals", title: "Home maintenance", provider: "soma", 
     { title: "Power", filename: "battery.pdf", url: "/battery", publisher: "Field" },
   ] };
 
+test("Home ranks available collections consistently and keeps prompts local to displayed topics", async () => {
+  const { featuredSources, homePrompts } = await helpers;
+  const outage = { ...book, id: "soma:power-outages", title: "Power outages", description: "Preparation", count: 2 };
+  const site = { id: "wiki", title: "Wikipedia", searchable: false };
+  const mine = { id: "personal:all", title: "My documents", provider: "personal", type: "personal", count: 1 };
+  const featured = { id: "featured", title: "Reference", featured: true };
+  const inventory = [mine, site, outage, featured, { ...site }, { ...mine, count: 0 },
+    { ...outage, id: "missing", available: false }, { id: "file", title: "archive.zim" }];
+  const cards = [featured, outage, site, mine];
+  assert.deepEqual(featuredSources(inventory), cards);
+  assert.deepEqual(featuredSources(inventory.reverse()), cards);
+  assert.equal(featuredSources([...inventory, { id: "another", title: "Atlas" }]).length, 4);
+  assert.match(homePrompts(cards)[0], /power outage/);
+  assert.doesNotMatch(homePrompts([]).join(" "), /power outage|my documents/);
+  assert.deepEqual(featuredSources([{ ...mine, count: 0 }, { ...outage, count: 0 }]), []);
+});
+
 test("metadata matches and indexed passages share a row, scoped by approved membership", async () => {
   const { searchRows, librarySource, categoryOf } = await helpers;
   const hits = [

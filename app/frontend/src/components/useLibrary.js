@@ -57,7 +57,7 @@ export function useLibraryNavigation(lookup, visible) {
     if (!lookup) return;
     save();
     key.current = null;
-    show({ ...initial, draft: lookup.query, query: lookup.query, order: lookup.query ? "relevance" : "name" });
+    show({ ...initial, ...lookup.scope, draft: lookup.query, query: lookup.query, order: lookup.query ? "relevance" : "name" });
   }, [lookup]);
   useLayoutEffect(() => {
     if (!visible || restore.current === null) return;

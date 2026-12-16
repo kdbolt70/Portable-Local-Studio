@@ -1,6 +1,6 @@
 const { decodeHtml } = require("./content");
 const { personal } = require("./personal.cjs");
-const { listCollections, searchCollections, lookupDocuments, collectionHealth } = require("./collections");
+const { collectionSummary, listCollections, searchCollections, lookupDocuments, collectionHealth } = require("./collections");
 
 // Kiwix is a separate, local-only source. Never pass its links to the web fetcher.
 const origin = "http://127.0.0.1:15421";
@@ -275,6 +275,17 @@ async function searchWebsites(query, ids, warnings) {
   }
 }
 
+async function homeLibrary() {
+  const [docs, sites, mine] = await Promise.allSettled([
+    collectionSummary(), listLibraries(), personal.documentCount(),
+  ]);
+  const libraries = [...(docs.value?.libraries || []), ...(sites.value || [])];
+  if (mine.value) libraries.push({ id: "personal:all", title: "My documents",
+    provider: "personal", type: "personal", count: mine.value });
+  return { libraries, partial: [docs, sites, mine].some(r => r.status === "rejected") ||
+    Boolean(docs.value?.warnings.length) };
+}
+
 async function libraryCatalog(provider) {
   if (provider === "soma") return listCollections();
   if (provider === "kiwix") return { libraries: await listLibraries(), warnings: [] };
@@ -426,4 +437,4 @@ function libraryHealth() {
   return checking;
 }
 
-module.exports = { libraryChat, listLibraries, libraryCatalog, searchLibrary, lookupSources, libraryQuestion, libraryHealth };
+module.exports = { homeLibrary, libraryChat, listLibraries, libraryCatalog, searchLibrary, lookupSources, libraryQuestion, libraryHealth };

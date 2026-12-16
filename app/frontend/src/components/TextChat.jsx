@@ -1340,7 +1340,10 @@ function TextChat({
       </dialog>}
       <section className="text-chat-main" aria-label={home ? "Home" : "Chat"}>
         {home ? (
-          <Launcher composer={composer} search={search} setSearch={setSearch} draft={searchDraft} setDraft={setSearchDraft}
+          <Launcher suggest={isBusy || dictating ? null : question => {
+              setInput(previous => previous.trim() ? previous + "\n" + question : question);
+              textareaRef.current?.focus();
+            }} composer={composer} search={search} setSearch={setSearch} draft={searchDraft} setDraft={setSearchDraft}
             openLibrary={openLibrary} conversations={conversations} resume={resume}
             recentSources={recentSources} rememberSource={rememberSource} dictating={dictating} />
         ) : !hasMessages ? (
