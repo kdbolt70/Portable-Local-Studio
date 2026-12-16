@@ -91,3 +91,20 @@ test("server uses loopback and leaves no wildcard browser grants or disk search 
   assert.doesNotMatch(server, /Access-Control-Allow-Origin|WEB_SEARCH_CACHE|\[web-search\] Query/);
   assert.doesNotMatch(search, /readCache|writeCache/);
 });
+
+test("local chat stays on the local API and malformed stream events do not log private content", async t => {
+  const { streamChatWithLlm } = await import("../../app/frontend/src/services/api.js");
+  const logs = [], urls = [];
+  t.mock.method(console,"warn",(...args)=>logs.push(args.map(String).join(" ")));
+  t.mock.method(global,"fetch",async (url,options)=>{
+    urls.push(url);
+    const body = JSON.parse(options.body);
+    assert.equal(body.useWeb,false);
+    assert.equal(body.webQuery,undefined);
+    return new Response('data: PRIVATE_MARKER invalid\n\ndata: {"choices":[{"delta":{"content":"answer"}}]}\n\ndata: [DONE]\n\n');
+  });
+  await streamChatWithLlm([{role:"user",content:"PRIVATE_MARKER"}],{webQuery:"PRIVATE_MARKER"});
+  assert.deepEqual(urls,["/api/llm/chat"]);
+  assert.equal(logs.length,1);
+  assert.doesNotMatch(logs.join(" "),/PRIVATE_MARKER/);
+});

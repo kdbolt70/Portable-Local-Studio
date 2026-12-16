@@ -132,7 +132,7 @@ export function PersonalDialog({ initial, catalog, close, refresh, complete }) {
         {Object.entries({ stored: "Stored only · find by name", search: "Searchable · no AI access",
           ai: "Searchable and available to local AI when selected" }).map(([id,label]) =>
           <label key={id}><input type="radio" name="access" checked={policy === id} onChange={() => setPolicy(id)} />{label}</label>)}
-        <small>Applies to eligible new files. These settings do not encrypt your documents.</small>
+        <small>Applies to eligible new files. Stored only skips content indexing. Files are not encrypted. Keep sensitive records outside the Library in protected storage.</small>
       </section>
       {actions("Add to Library", "review", !items.length || creating || total >= catalog.free)}
     </>}

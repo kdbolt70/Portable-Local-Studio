@@ -5,13 +5,24 @@ const exec = promisify(require("node:child_process").execFile);
 
 // SOMA's local workspace must be separate from the curated server. Never use
 // sync (embeds all projects) or system scan (resets the entire database).
-const config = [
-  "version: 1", "projects:",
-  ...["search", "ai"].flatMap(name => [
-    "- name: " + name, "  root: ./" + name, "  include: ['**/*']", "  exclude: []",
-    "  default-search: " + (name === "search"), "  ignore-files: false",
-  ]), "context: []", "",
-].join("\n");
+// Only catalog-approved filenames are eligible. A folder-wide glob would
+// silently index files copied to the drive outside the import dialog.
+function config(approved) {
+  return [
+    "version: 1", "projects:",
+    ...["search", "ai"].flatMap(name => {
+      const files = approved[name];
+      if (!files.every(file => /^[a-f0-9-]{36}\.[a-z]+$/.test(file))) throw Error("Invalid document path.");
+      return [
+        "- name: " + name, "  root: ./" + name,
+        "  include: " + JSON.stringify(files.length ? files : ["**/*"]),
+        // SOMA may treat an empty include list as an unrestricted project.
+        "  exclude: " + (files.length ? "[]" : "['**/*']"),
+        "  default-search: " + (name === "search"), "  ignore-files: false",
+      ];
+    }), "context: []", "",
+  ].join("\n");
+}
 
 // The 0.10.9 maintenance CLI tries to provision missing artifacts. Fail closed
 // on incomplete portable installations before starting extract or embed.
@@ -68,12 +79,12 @@ function personalSoma(root, work) {
     return stdout;
   }
 
-  async function scan() {
+  async function scan(approved) {
     await fs.mkdir(temp, { recursive: true });
     await fs.mkdir(path.dirname(database), { recursive: true });
     // Only these fixed roots can be indexed. Regenerate from portable paths.
     const file = path.join(work, ".soma", "local.yml");
-    await fs.writeFile(file + ".new", config);
+    await fs.writeFile(file + ".new", config(approved));
     await fs.rename(file + ".new", file);
     await run("project", "update", "--default-search", "search");
   }

@@ -608,8 +608,8 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
     let parsed;
     try {
       parsed = JSON.parse(data);
-    } catch (err) {
-      console.warn("Failed to parse EventStream JSON:", eventText, err);
+    } catch {
+      console.warn("Ignored malformed chat stream event.");
       return false;
     }
     if (parsed.error) {

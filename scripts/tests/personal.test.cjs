@@ -41,12 +41,12 @@ async function fixture(t) {
   const calls = [];
   const rows = new Map();
   const adapter = {
-    async scan() {
+    async scan(approved) {
       calls.push("scan");
       rows.clear();
       for (const policy of ["ai","search"]) {
         const dir = path.join(root,"Data","Personal",policy);
-        for (const name of await fs.readdir(dir)) {
+        for (const name of approved[policy]) {
           const body = await fs.readFile(path.join(dir,name));
           rows.set(policy+"/"+name, { source_hash:createHash("sha256").update(body).digest("hex"),
             extraction_status:"ready", chars:body.length, chunks:1, vectors:0, snippet:body.toString() });
@@ -74,6 +74,17 @@ async function fixture(t) {
   });
   return { root,api,adapter,add,group,calls,rows };
 }
+
+test("Home counts stored files without initializing an empty workspace or indexing", async t => {
+  const { api, root, add, calls } = await fixture(t);
+  assert.equal(await api.documentCount(), 0);
+  await assert.rejects(fs.access(path.join(root, "Data")), { code: "ENOENT" });
+  await add("Stored only");
+  await api.drain();
+  assert.equal(await api.documentCount(), 1);
+  assert.equal(api.busy(), false);
+  assert.deepEqual(calls, []);
+});
 
 test("one copy across names and collections, no silent policy upgrade or overwrite", async t => {
   const {api,group,add,calls} = await fixture(t);
@@ -194,4 +205,39 @@ test("partial deletion remains hidden, reports failure and can resume", async t 
   await api.change({op:"delete",id});
   await api.drain();
   assert.equal((await api.list()).cleanup.length,0);
+});
+
+test("the scan excludes unregistered files and same-length replacements", async t => {
+  const {root,api,add,rows} = await fixture(t);
+  const doc = await add("public","ai");
+  const folder = path.join(root,"Data","Personal","ai");
+  await fs.writeFile(path.join(folder,doc.id+".txt"),"secret");
+  await fs.writeFile(path.join(folder,"outside.txt"),"unapproved");
+  const allowed = await add("approved","search");
+  await api.drain();
+  assert.deepEqual([...rows.keys()],["search/"+allowed.id+".txt"]);
+  await assert.rejects(api.lookup("secret",["personal:all"],true),/No documents/);
+});
+
+test("revocation while a query runs excludes stale results from the final prompt", async t => {
+  const {api,adapter,group,add} = await fixture(t);
+  const collection = await group("Public");
+  const change = await add("removed","ai",[collection]);
+  const deleted = await add("deleted","ai",[collection]);
+  await add("permitted","ai",[collection]);
+  await api.drain();
+  const search = adapter.search;
+  adapter.search = async () => {
+    const hits = await search();
+    await api.change({op:"assign",id:change.id,groups:[]});
+    await api.change({op:"delete",id:deleted.id});
+    return hits;
+  };
+  const {personal} = require("../search/personal.cjs");
+  t.mock.method(personal,"lookup",api.lookup);
+  const {libraryChat} = require("../search/library");
+  const result = await libraryChat([{role:"user",content:"question"}],[collection],x=>x);
+  assert.equal(result.webSources.length,1);
+  assert.match(result.messages.at(-1).content,/permitted/);
+  assert.doesNotMatch(JSON.stringify(result),/removed|deleted/);
 });

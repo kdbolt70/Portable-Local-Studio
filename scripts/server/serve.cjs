@@ -5608,11 +5608,10 @@ function sanitizeChatMessageForStorage(message) {
   } else if (typeof content !== "string") {
     content = content === undefined || content === null ? "" : String(content);
   }
-  return {
-    ...message,
-    role,
-    content,
-  };
+  // Context is for this inference only. Preserve answers and citation links.
+  const saved = { ...message, role, content };
+  for (const key of ["libraryContext", "library_context", "webContext", "webQuery"]) delete saved[key];
+  return saved;
 }
 
 function sanitizeChatConversationForStorage(conversation = {}) {

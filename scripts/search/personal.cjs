@@ -243,6 +243,25 @@ function createPersonal(root, makeSoma = personalSoma) {
     return worker;
   }
 
+  async function approvedFiles() {
+    const approved = { search: [], ai: [] };
+    for (const doc of snapshot().docs) {
+      if (doc.policy === "stored" || doc.status.startsWith("delet")) continue;
+      const source = file(doc);
+      try {
+        const stat = await fs.lstat(source);
+        if (!stat.isFile() || stat.size !== doc.size || await fs.realpath(source) !== source) continue;
+        // A replacement at an approved path has not itself been approved.
+        const hash = createHash("sha256");
+        for await (const chunk of require("node:fs").createReadStream(source)) hash.update(chunk);
+        if (hash.digest("hex") === doc.hash) approved[doc.policy].push(path.basename(source));
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+    }
+    return approved;
+  }
+
   async function processBatch(batch) {
     const removed = batch.filter(d => d.status === "deleting");
     const failures = new Set();
@@ -253,7 +272,7 @@ function createPersonal(root, makeSoma = personalSoma) {
     let rows, cleaned = false;
     try {
       if (batch.some(d => d.policy !== "stored")) {
-        await soma.scan();
+        await soma.scan(await approvedFiles());
         if (removed.some(d => d.policy !== "stored")) {
           await soma.clean();
           await soma.clearCache();
@@ -293,7 +312,7 @@ function createPersonal(root, makeSoma = personalSoma) {
     check(ids.length && ids.every(id => id === all || groups.some(g => g.id === id)),
       "Personal collection unavailable. Refresh your sources.");
     return new Map(docs.filter(d => (ids.includes(all) || d.groups.some(id => ids.includes(id))) &&
-      (ai ? d.status === "ai" && d.policy === "ai" : ["ai","ready","partial"].includes(d.status)))
+      (ai ? d.status === "ai" && d.policy === "ai" : ["search","ai"].includes(d.policy) && ["ai","ready","partial"].includes(d.status)))
       .map(d => ["soma://" + relative(d), d]));
   }
 
@@ -377,25 +396,34 @@ function createPersonal(root, makeSoma = personalSoma) {
     }
   }
   // A status poll must not initialize a workspace or start queued imports.
-  async function health() {
+  async function readCatalog(empty, read) {
     await fs.access(path.join(root, "Models"));
     try { await fs.access(catalog); }
     catch (error) {
-      if (error.code === "ENOENT") return { state: "empty", eligible: 0 };
+      if (error.code === "ENOENT") return empty;
       throw error;
     }
     const { DatabaseSync } = require("node:sqlite");
     const db = new DatabaseSync(catalog, { readOnly: true });
-    try {
+    try { return await read(db); }
+    finally { db.close(); }
+  }
+
+  function documentCount() {
+    return readCatalog(0, db => db.prepare("SELECT count(*) AS n FROM files WHERE status NOT LIKE 'delet%'").get().n);
+  }
+
+  function health() {
+    return readCatalog({ state: "empty", eligible: 0 }, async db => {
       const { eligible, pending, failed } = db.prepare(`SELECT
         count(*) FILTER (WHERE status='ai' AND policy='ai') eligible,
         count(*) FILTER (WHERE status IN ('queued','deleting')) pending,
         count(*) FILTER (WHERE status IN ('failed','partial','deleteFailed')) failed FROM files`).get();
       if (eligible) await fs.access(path.join(work, ".soma", "local.sqlite"));
       return { state: failed || pending || workerError ? "limited" : eligible ? "ready" : "empty", eligible, pending, failed };
-    } finally { db.close(); }
+    });
   }
-  return { list, change, upload, lookup, handle, drain, health, busy: () => Boolean(timer || worker || incoming.size) };
+  return { list, change, upload, lookup, handle, drain, health, documentCount, busy: () => Boolean(timer || worker || incoming.size) };
 }
 
 const personal = createPersonal(path.resolve(process.env.PEPPER_ROOT || path.join(__dirname,"../../..")));
