@@ -199,6 +199,49 @@ test("both chat clients send selection and preserve local source links", async t
 
 const wikipediaFeed = '<entry><title>Wikipedia</title><tags>_ftindex:yes</tags><link href="/content/wikipedia_en"/></entry>';
 
+test("conversational overview finds a numbered article by title and uses its introduction", async t => {
+  t.mock.method(global, "fetch", async url => {
+    if (url.pathname.startsWith("/catalog")) return new Response(wikipediaFeed);
+    if (url.pathname === "/search") return new Response(item("/content/wikipedia_en/Show", "Apollo 13: Mission Control"));
+    if (url.pathname === "/suggest") {
+      assert.equal(url.searchParams.get("term"), "apollo 12");
+      return Response.json([{ kind: "path", value: "Apollo 12", path: "Apollo_12" }]);
+    }
+    if (url.pathname.endsWith("/Show")) return new Response("<p>A theatre show about the Apollo 13 mission and its crew.</p>");
+    return new Response("<p>A lunar landing took place in November of 1969 on this flight.</p>" +
+      "<p>The astronauts collected samples during their time on the surface.</p>" +
+      "<p>The Apollo 12 mission patch shows the crew's naval background.</p>");
+  });
+  const result = await searchLibrary("Tell me a bit about the apollo 12 mission", ["wikipedia_en"]);
+  assert.equal(result.sources.length, 1);
+  assert.match(result.context, /November of 1969/);
+  assert.doesNotMatch(result.context, /mission patch|theatre/);
+});
+
+test("a conflicting number loses to a related title without a number", async t => {
+  t.mock.method(global, "fetch", async url => {
+    if (url.pathname.startsWith("/catalog")) return new Response(wikipediaFeed);
+    if (url.pathname === "/suggest") return Response.json([]);
+    if (url.pathname === "/search") return new Response(
+      item("/content/wikipedia_en/Other", "Apollo 13 mission") +
+      item("/content/wikipedia_en/Program", "Apollo program"));
+    return new Response("<p>This overview of the Apollo program covers several flights.</p>");
+  });
+  const result = await searchLibrary("Tell me about the Apollo 12 mission", ["wikipedia_en"]);
+  assert.match(result.sources[0].title, /^Apollo program/);
+});
+
+test("the complete expedition title still outranks its shorter namesake", async t => {
+  t.mock.method(global, "fetch", async url => {
+    if (url.pathname.startsWith("/catalog")) return new Response(wikipediaFeed);
+    if (url.pathname === "/search") return new Response(item("/content/wikipedia_en/Short", "Terra Nova"));
+    if (url.pathname === "/suggest") return Response.json([{ kind: "path", value: "Terra Nova Expedition", path: "Long" }]);
+    return new Response("<p>This example passage is long enough to qualify for the introduction.</p>");
+  });
+  const result = await searchLibrary("Tell me a little bit about the Terra Nova Expedition", ["wikipedia_en"]);
+  assert.match(result.sources[0].title, /^Terra Nova Expedition/);
+});
+
 test("overview preserves the name, merges title results and skips nested infoboxes and namesakes", async t => {
   const requests = [];
   t.mock.method(global, "fetch", async url => {

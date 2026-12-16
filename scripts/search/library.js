@@ -64,7 +64,7 @@ function chatTopic(query) {
     .match(/[\p{L}\p{N}]+/gu) || [];
   const request = words.join(" ").replace(/^(?:please |can you |could you |would you )+/, "");
   const overview = /^(?:(?:provide|give|write|show)(?: me| us)? )?(?:a |an )?(?:brief |short |quick |concise )?(?:overview|summary|introduction|explanation|description|outline) (?:of|on|to|about) /;
-  const introduction = /^(?:briefly )?(?:summarize|describe|explain|tell me about|what is|what was|who is|who was) /;
+  const introduction = /^(?:briefly )?(?:summarize|describe|explain|tell (?:me|us)(?: a (?:little bit|bit|little)| something)? about|what is|what was|who is|who was) /;
   const subject = request.replace(overview, "").replace(introduction, "")
     .replace(/^(?:a|an|the) /, "");
   const terms = [...new Set(subject.split(" ").filter(word => word && !filler.has(word)))].slice(0, 10);
@@ -161,15 +161,20 @@ async function searchBooks(books, topic) {
   const { terms, phrase, overview, title } = topic;
   // Bound per-edition requests when the whole library is selected. Full-text covers all editions.
   const wikis = books.filter(wikipedia).slice(0, 3);
+  // Keep the full query for text search. A shorter suggestion prefix can find
+  // both "Apollo 12" and titles that really do include the final descriptor.
+  const prefix = overview ? phrase.replace(/^(.+ .+) (?:mission|disaster|expedition)$/, "$1") : phrase;
+  const numbers = overview ? terms.filter(term => /^\d+$/.test(term)) : [];
   const [full, suggestions] = await Promise.all([
     candidates(books, terms),
-    Promise.all(wikis.map(book => titleMatches(book, phrase).catch(() => []))),
+    Promise.all(wikis.map(book => titleMatches(book, prefix).catch(() => []))),
   ]);
   const coverage = hit => {
     const words = new Set(normalize(hit.title).split(" "));
     return terms.filter(term => words.has(term)).length;
   };
-  const named = hit => (" " + normalize(hit.title) + " ").includes(" " + phrase + " ");
+  const shorter = hit => prefix !== phrase && wikipedia(hit.book) && normalize(hit.title) === prefix;
+  const named = hit => shorter(hit) || (" " + normalize(hit.title) + " ").includes(" " + phrase + " ");
   const exact = hit => normalize(hit.title) === phrase && coverage(hit) === terms.length;
   const weak = wikis.length && terms.length > 1 && !full.some(hit => coverage(hit) >= terms.length * 0.6);
   const longest = () => [...terms].sort((a, b) => b.length - a.length).slice(0, 2);
@@ -192,7 +197,13 @@ async function searchBooks(books, topic) {
   const hits = [...unique.values()];
   const original = new Set(full.map(hit => hit.path));
   const titleMatch = hit => title && normalize(hit.title) === title.phrase;
-  const rank = hit => (titleMatch(hit) ? 12 : 0) + coverage(hit) * 2 + Number(named(hit)) + (exact(hit) ? 3 : 0)
+  const conflictingNumber = hit => {
+    if (numbers.length !== 1 || !wikipedia(hit.book)) return false;
+    const words = normalize(hit.title).split(" ");
+    return words.some(word => /^\d+$/.test(word)) && !words.includes(numbers[0]);
+  };
+  const rank = hit => (titleMatch(hit) ? 12 : 0) + coverage(hit) * 2 + Number(named(hit))
+    + (exact(hit) || shorter(hit) ? 3 : 0) - (conflictingNumber(hit) ? 5 : 0)
     + Number(original.has(hit.path));
   if (wikis.length || title) hits.sort((a, b) => rank(b) - rank(a));
   // Keep search order even if pages finish out of order. Skip unreadable hits before numbering citations.
@@ -216,7 +227,7 @@ async function searchBooks(books, topic) {
   if (second && titleMatch(first) && first.book === second.book && !titleMatch(second)) {
     pages.pop();
   } else if (overview && wikipedia(first.book) && second?.book === first.book &&
-      (exact(first) || (named(first) && !original.has(second.path)) ||
+      (exact(first) || shorter(first) || (named(first) && !original.has(second.path)) ||
        (normalize(first.excerpt).includes(phrase) && !normalize(second.excerpt).includes(phrase)))) {
     pages.pop();
   }
