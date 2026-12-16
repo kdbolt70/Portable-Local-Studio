@@ -1,9 +1,10 @@
-// Product navigation only. Local engines remain available to chat and the API.
+// Product UI flags. Local engines remain available to chat and the API.
 export const features = Object.freeze({
   imageGeneration: false,
   standaloneTranscription: false,
   standaloneSpeech: false,
   chatDictation: true,
+  homeRecents: false,
 });
 
 export function enabledScreen(id) {

@@ -1,5 +1,6 @@
 import { ArrowRight, ArrowUp, FileText, Library, LoaderCircle, MessageSquareText, Search } from "lucide-react";
 import { brand } from "../branding";
+import { features } from "../features";
 import { chatTitle } from "./Sidebar";
 
 export function SourceRow({ source, onOpen, selected, children, processing = false }) {
@@ -14,8 +15,10 @@ export function SourceRow({ source, onOpen, selected, children, processing = fal
 
 export default function Launcher({ composer, search, setSearch, draft, setDraft, openLibrary,
   conversations, resume, recentSources, rememberSource, dictating }) {
-  const recent = [...recentSources, ...conversations.filter(chat => chat.messages?.length)]
-    .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp)).slice(0, 5);
+  const recent = features.homeRecents
+    ? [...recentSources, ...conversations.filter(chat => chat.messages?.length)]
+      .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp)).slice(0, 5)
+    : [];
   return <div className="launcher-scroll">
     <div className="launcher">
       <h1>What would you like to do?</h1>

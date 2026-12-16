@@ -55,14 +55,23 @@ async function listLibraries() {
 
 const filler = new Set("a an the what which who when why where how is are was were do does did of to for in at by it and or can could would should i me my you your from about with that this on as tell explain describe use using".split(" "));
 
-function termsOf(query) {
+function chatTopic(query) {
   const words = query.toLowerCase()
     // Trailing citation requests otherwise dominate the keyword retry.
     .replace(/[.?!]\s+(?:please\s+)?cite\b[^.?!]*[.?!]?\s*$/, " ")
     .replace(/^(?:what|which) (?:titles|articles|documents|sources) (?:discuss|mention|cover)\b|\bin the (?:offline )?library\b/g, " ")
     .replace(/\b(?:in|using) (?:one|two|three|a|\d+) (?:short )?(?:sentences?|paragraphs?|words?|bullet points?)\b/g, " ")
     .match(/[\p{L}\p{N}]+/gu) || [];
-  return [...new Set(words.filter(word => !filler.has(word)))].slice(0, 10);
+  const request = words.join(" ").replace(/^(?:please |can you |could you |would you )+/, "");
+  const overview = /^(?:(?:provide|give|write|show)(?: me| us)? )?(?:a |an )?(?:brief |short |quick |concise )?(?:overview|summary|introduction|explanation|description|outline) (?:of|on|to|about) /;
+  const introduction = /^(?:briefly )?(?:summarize|describe|explain|tell me about|what is|what was|who is|who was) /;
+  const subject = request.replace(overview, "").replace(introduction, "")
+    .replace(/^(?:a|an|the) /, "");
+  const terms = [...new Set(subject.split(" ").filter(word => word && !filler.has(word)))].slice(0, 10);
+  // Keep connecting words in names. A trailing event description may differ from the title.
+  const phrase = subject.split(" ").slice(0, 12).join(" ")
+    .replace(/^(.+ .+) (?:conflict|incident|event)$/, "$1");
+  return { terms, phrase, overview: overview.test(request) || introduction.test(request) };
 }
 
 async function candidates(books, terms, page) {
@@ -92,10 +101,39 @@ async function candidates(books, terms, page) {
   return hits.sort((a, b) => score(b) - score(a));
 }
 
-function passage(html, terms, isQA) {
+const wikipedia = book => /^wikipedia(?:_|$)/i.test(book.id) || /^Wikipedia\b/i.test(book.title);
+const normalize = value => (value.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).join(" ");
+
+async function titleMatches(book, phrase) {
+  const params = new URLSearchParams({ content: book.id, term: phrase });
+  const suggestions = JSON.parse(await readLocal("/suggest?" + params, 100_000));
+  const hits = [];
+  for (const { kind, value, path } of suggestions.slice(0, 10)) {
+    if (kind !== "path" || typeof value !== "string" || typeof path !== "string" ||
+        !(" " + normalize(value) + " ").includes(" " + phrase + " ")) continue;
+    const local = "/content/" + book.id + "/" + path;
+    if (!path || /[\\?#\x00-\x1f]/.test(path) || new URL(local, origin).pathname !== local) continue;
+    hits.push({ book, title: value, path: local });
+  }
+  return hits;
+}
+
+// Infoboxes can contain nested tables. Stopping at the first closing tag
+// leaves rows of names and statistics ahead of the actual introduction.
+function withoutTables(html) {
+  let depth = 0, start = 0, result = "";
+  for (const tag of html.matchAll(/<\/?table\b[^>]*>/gi)) {
+    if (tag[0][1] !== "/") {
+      if (!depth++) result += html.slice(start, tag.index) + " ";
+    } else if (depth && !--depth) start = tag.index + tag[0].length;
+  }
+  return depth ? html : result + html.slice(start);
+}
+
+function passage(html, terms, isQA, preferLead, phrase) {
   // MediaWiki footnote numbers can be mistaken for Pepper's passage numbers.
   // Keep ordinary superscripts such as units and exponents in the evidence.
-  const clean = html.replace(/<(script|style|noscript|nav|footer|table)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
+  const clean = (preferLead ? withoutTables(html) : html).replace(/<(script|style|noscript|nav|footer|table)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
     .replace(/<sup\b[^>]*\bclass=["'][^"']*\b(?:mw-ref|reference)\b[^"']*["'][^>]*>[\s\S]*?<\/sup>/gi, "");
   // Stack Exchange puts the question before the answers. Prefer answer text.
   const start = isQA ? clean.search(/<div\b[^>]*\bdata-answerid=/i) : 0;
@@ -103,30 +141,74 @@ function passage(html, terms, isQA) {
   // Mirrored sites often put navigation and banners before the article, and
   // Ready.gov puts much of its useful text in lists rather than paragraphs.
   const article = isQA ? clean.slice(start) : clean.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1] || clean;
+  if (preferLead) {
+    const lead = [...article.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)]
+      .map(m => text(m[1])).filter(p => p.length >= 45).slice(0, 2);
+    if (lead.length) return lead.join("\n").slice(0, 850);
+  }
   const paragraphs = [...article.matchAll(/<(p|li)\b[^>]*>([\s\S]*?)<\/\1>/gi)]
     .map(m => text(m[2])).filter(p => p.length >= 45);
-  const score = p => terms.reduce((n, word) => n + Number(p.toLowerCase().includes(word)), 0);
+  const score = p => (phrase && normalize(p).includes(phrase) ? 2 : 0) + terms.reduce((n, word) => n + Number(p.toLowerCase().includes(word)), 0);
   return paragraphs.sort((a, b) => score(b) - score(a)).slice(0, 2).join("\n").slice(0, 850);
 }
 
-async function searchBooks(books, terms) {
-  let hits = await candidates(books, terms);
-  if (!hits.length && terms.length > 2) {
-    // Retry the two longest words when the full set is too restrictive.
-    hits = await candidates(books, [...terms].sort((a, b) => b.length - a.length).slice(0, 2));
+async function searchBooks(books, topic) {
+  const { terms, phrase, overview } = topic;
+  // Bound per-edition requests when the whole library is selected. Full-text covers all editions.
+  const wikis = books.filter(wikipedia).slice(0, 3);
+  const [full, suggestions] = await Promise.all([
+    candidates(books, terms),
+    Promise.all(wikis.map(book => titleMatches(book, phrase).catch(() => []))),
+  ]);
+  const coverage = hit => {
+    const words = new Set(normalize(hit.title).split(" "));
+    return terms.filter(term => words.has(term)).length;
+  };
+  const named = hit => (" " + normalize(hit.title) + " ").includes(" " + phrase + " ");
+  const exact = hit => normalize(hit.title) === phrase && coverage(hit) === terms.length;
+  const weak = wikis.length && terms.length > 1 && !full.some(hit => coverage(hit) >= terms.length * 0.6);
+  const longest = () => [...terms].sort((a, b) => b.length - a.length).slice(0, 2);
+  let extra = [];
+  if (weak) {
+    // Kiwix can treat a quoted phrase like the original keywords. Relax long queries too.
+    const retry = terms.length > 2 && terms.every(t => phrase.split(" ").includes(t))
+      ? longest()
+      : ['"' + phrase + '"'];
+    extra = await candidates(books, retry).catch(() => []);
+  } else if (!full.length && terms.length > 2) {
+    extra = await candidates(books, longest());
   }
+  const unique = new Map();
+  for (const hit of [...full, ...extra, ...suggestions.flat()]) {
+    if (!unique.has(hit.path)) unique.set(hit.path, hit);
+  }
+  const hits = [...unique.values()];
+  const original = new Set(full.map(hit => hit.path));
+  const rank = hit => coverage(hit) * 2 + Number(named(hit)) + (exact(hit) ? 3 : 0)
+    + Number(original.has(hit.path));
+  if (wikis.length) hits.sort((a, b) => rank(b) - rank(a));
   // Keep search order even if pages finish out of order. Skip unreadable hits before numbering citations.
   const results = await Promise.allSettled(hits.slice(0, 5).map(async hit => ({
-    ...hit, excerpt: passage(await readLocal(hit.path, 8_000_000), terms, hit.book.isQA),
+    ...hit, excerpt: passage(await readLocal(hit.path, 8_000_000), terms, hit.book.isQA,
+      overview && wikipedia(hit.book) && named(hit), wikipedia(hit.book) ? phrase : ""),
   })));
   // Mirrors can give translated pages identical titles. Prefer evidence in
   // the query's vocabulary without hard-coding a language or publisher.
-  const relevance = page => terms.filter(term => page.excerpt.toLowerCase().includes(term)).length;
+  const relevance = page => (wikis.length ? rank(page) : 0)
+    + (wikipedia(page.book) && normalize(page.excerpt).includes(phrase) ? 3 : 0)
+    + terms.filter(term => page.excerpt.toLowerCase().includes(term)).length;
   const pages = results.filter(r => r.status === "fulfilled" && r.value.excerpt).map(r => r.value)
     .sort((a, b) => relevance(b) - relevance(a)).slice(0, 2);
   if (!pages.length) {
     if (results.length && results.every(r => r.status === "rejected")) throw results[0].reason;
     return [];
+  }
+  // For a focused overview, avoid adding unrelated namesakes from the same encyclopedia.
+  const [first, second] = pages;
+  if (overview && wikipedia(first.book) && second?.book === first.book &&
+      (exact(first) || (named(first) && !original.has(second.path)) ||
+       (normalize(first.excerpt).includes(phrase) && !normalize(second.excerpt).includes(phrase)))) {
+    pages.pop();
   }
   return pages.map(({ book, path, title, excerpt }) => ({
     source: { title: title + " — " + book.title, url: origin + path, provider: "kiwix", library: book.id },
@@ -135,8 +217,8 @@ async function searchBooks(books, terms) {
 }
 
 async function searchWebsites(query, ids, warnings) {
-  const terms = termsOf(query);
-  if (!terms.length) throw new Error("Enter a topic to search in the selected libraries.");
+  const topic = chatTopic(query);
+  if (!topic.terms.length) throw new Error("Enter a topic to search in the selected libraries.");
   const catalog = await listLibraries();
   const books = [];
   for (const id of ids) {
@@ -147,7 +229,7 @@ async function searchWebsites(query, ids, warnings) {
   // An empty books.name filter would search the entire catalog.
   if (!books.length) return [];
   try {
-    return await searchBooks(books, terms);
+    return await searchBooks(books, topic);
   } catch (error) {
     // A stale index can make Kiwix reject the whole filtered RSS request.
     // Isolate only HTTP failures. Never fan out retries on a connection timeout.
@@ -157,7 +239,7 @@ async function searchWebsites(query, ids, warnings) {
     const passages = [];
     for (const book of books) {
       try {
-        passages.push(...await searchBooks([book], terms));
+        passages.push(...await searchBooks([book], topic));
       } catch (failure) {
         if (!failure.status) throw failure;
         warnings.push(book.title + ": " + failure.message);

@@ -194,3 +194,57 @@ test("both chat clients send selection and preserve local source links", async t
     assert.equal(reply.content, "Plant [1]");
   }
 });
+
+const wikipediaFeed = '<entry><title>Wikipedia</title><tags>_ftindex:yes</tags><link href="/content/wikipedia_en"/></entry>';
+
+test("overview preserves the name, merges title results and skips nested infoboxes and namesakes", async t => {
+  const requests = [];
+  t.mock.method(global, "fetch", async url => {
+    requests.push(url);
+    if (url.pathname.startsWith("/catalog")) return new Response(wikipediaFeed);
+    if (url.pathname === "/search") return new Response(item("/content/wikipedia_en/Invasion", "Bay of Pigs Invasion"));
+    if (url.pathname === "/suggest") return Response.json([
+      { kind: "path", value: "Bay of Pigs (EP)", path: "EP" },
+      { kind: "path", value: "Bay of Pigs Invasion", path: "Invasion" },
+      { kind: "path", value: "Bay of Pigs", path: "../other/private" },
+      { kind: "pattern", value: "Bay of Pigs", path: "ignored" }
+    ]);
+    return new Response("<table><tr><td><table></table><p>These names in the infobox should never appear in an overview.</p></td></tr></table>" +
+      "<p>The Bay of Pigs Invasion was a failed landing in Cuba in April 1961.</p>" +
+      "<p>The invasion ended with the defeat of the landing force.</p>" +
+      "<p>Bay of Pigs conflict is a phrase repeated later in the article.</p>");
+  });
+  const result = await searchLibrary("Provide a brief overview of the bay of pigs conflict", ["wikipedia_en"]);
+  assert.equal(requests.find(u => u.pathname === "/search").searchParams.get("pattern"), "bay pigs conflict");
+  const suggest = requests.find(u => u.pathname === "/suggest");
+  assert.equal(suggest.searchParams.get("term"), "bay of pigs");
+  assert.equal(suggest.searchParams.get("content"), "wikipedia_en");
+  assert.deepEqual(requests.filter(u => u.pathname.startsWith("/content")).map(u => u.pathname),
+    ["/content/wikipedia_en/Invasion", "/content/wikipedia_en/EP"]);
+  assert.deepEqual(result.sources.map(s => s.title), ["Bay of Pigs Invasion \u2014 Wikipedia"]);
+  assert.match(result.context, /April 1961/);
+  assert.doesNotMatch(result.context, /infobox|repeated later/);
+});
+
+for (const [question, title, viaTitle] of [
+  ["Who was Ada Lovelace?", "Ada Lovelace", true],
+  ["Give me a short summary of the Battle of Hastings", "Battle of Hastings", false],
+]) {
+  test("weak full-text hits can be displaced by " + title, async t => {
+    const patterns = [];
+    const path = title.replaceAll(" ", "_");
+    t.mock.method(global, "fetch", async url => {
+      if (url.pathname.startsWith("/catalog")) return new Response(wikipediaFeed);
+      if (url.pathname === "/suggest") return viaTitle ? Response.json([{kind:"path", value:title, path}]) : new Response("", {status:404});
+      if (url.pathname === "/search") {
+        patterns.push(url.searchParams.get("pattern"));
+        return new Response(!viaTitle && patterns.length === 2 ? item("/content/wikipedia_en/" + path, title) :
+          item("/content/wikipedia_en/Other", "Unrelated page"));
+      }
+      return new Response("<p>" + title + " is mentioned in this sufficiently long example passage.</p>");
+    });
+    const result = await searchLibrary(question, ["wikipedia_en"]);
+    assert.equal(new Set(patterns).size, 2);
+    assert.equal(result.sources[0].url, "http://127.0.0.1:15421/content/wikipedia_en/" + path);
+  });
+}
