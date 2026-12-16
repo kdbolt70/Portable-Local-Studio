@@ -1,4 +1,6 @@
 import ModelDetails from "./ModelDetails";
+import { ModelAdvice, FitBadge, useModelAdvice } from "./ModelAdvice";
+import { checkedOptions } from "../services/modelAdvice";
 import { loadSelection, inventoryGroups, modelBadges, modelName, publisher } from "../services/chatModels";
 import { enabledScreen, features } from "../features";
 import React, { memo, useState, useEffect, useCallback } from "react";
@@ -10,7 +12,7 @@ import {
   stopServer, 
   importModelFile, 
   deleteModel, 
-  downloadModel, 
+  getModelFit, downloadModel,
   downloadOpenVinoModel, 
   cancelModelDownload, 
   getDownloadProgress, 
@@ -392,6 +394,7 @@ function ModelManager({
   activeTab,
   specs,
   textSettings,
+  recommendationChoice,
 }) {
   const [activeModelType, setActiveModelType] = useState(features.imageGeneration ? "image" : "text"); // "image", "text", "speech", or "tts"
   const [localModels, setLocalModels] = useState([]);
@@ -470,6 +473,8 @@ function ModelManager({
   const allModelNames = installed.map(model => model.filename);
   const modelNames = installed.filter(model => !model.isProjector).map(model => model.filename);
   const isBusy = loadingModelId !== null || isUnloading;
+  const showAdvice = activeTab === "models" && activeModelType === "text" && !online && !isLoadingModels && localModels.length > 0;
+  const advice = useModelAdvice(showAdvice && !isBusy, localModels, activeLlmModel, textSettings, recommendationChoice[0]);
   
   const openvinoSupported = Boolean(backendOptions?.openvinoNpu?.supported);
   const appleNpuSupported = Boolean(
@@ -1010,7 +1015,7 @@ function ModelManager({
     await performLoadModel(modelId);
   };
 
-  const loadTextModel = async (modelId) => {
+  const loadTextModel = async (modelId, recommendation) => {
     setLoadingModelId(modelId);
     setModelLoadProgress({
       progress: 40,
@@ -1032,7 +1037,8 @@ function ModelManager({
         threads: cores,
         contextSize: context,
         gpuLayers: textSettings?.gpuLayers ?? -1,
-        preferredBackend: textSettings?.preferredBackend
+        preferredBackend: textSettings?.preferredBackend,
+        ...await checkedOptions(recommendation, modelId, getModelFit),
       }, showConfirm);
       if (!result) return;
       if (result.warning) showAlert({ title: "Model loaded", message: result.warning });
@@ -1097,7 +1103,7 @@ function ModelManager({
     }
   };
 
-  const handleLoadModel = async (modelId) => {
+  const handleLoadModel = async (modelId, recommendation) => {
     const model = getLocalModelInfo(modelId);
     if (model?.eligibility?.warning && !await showConfirm({
       title: "Load " + modelName(model) + "?",
@@ -1111,7 +1117,7 @@ function ModelManager({
     if (activeModelType === "image") {
       await checkVramAndLoad(modelId);
     } else if (activeModelType === "text") {
-      await loadTextModel(modelId);
+      await loadTextModel(modelId, recommendation);
     } else if (activeModelType === "speech") {
       await loadSpeechModel(modelId);
     } else {
@@ -1894,6 +1900,7 @@ function ModelManager({
             </div>
           )}
 
+          {showAdvice && <ModelAdvice advice={advice} choice={recommendationChoice} busy={isBusy} onLoad={handleLoadModel} />}
           {modelLoadProgress && !loadRowVisible && (
             <div className="row-list models-standalone">
               <div className="row-item models-stack-item">
@@ -1966,6 +1973,7 @@ function ModelManager({
                         {!model.missing && !model.linkedFrom && (model.eligibility?.reason || model.changed) && <p className="inventory-restricted">{model.eligibility.reason || model.eligibility.warning}</p>}
                         {text && model.catalog?.description && <p className="inventory-description">{model.catalog.description}</p>}
                         <div className="inventory-facts">
+                          {text && !isActive && <FitBadge advice={advice} model={model} />}
                           {text && modelBadges(model).map(badge => <span key={badge} className="inventory-badge">{badge}</span>)}
                           {meta && <span className="models-meta">{meta}</span>}
                         </div>
@@ -1986,8 +1994,8 @@ function ModelManager({
                         )}
                       </div>
                       <div className="row-item-actions models-row-actions">
-                        {text && !model.linkedFrom && <button type="button" className="btn" aria-label={"Details for " + info.title}
-                          onClick={() => setDetails(model)}>Details</button>}
+                        {text && !model.linkedFrom && <button type="button" className="btn" aria-label={(advice.rowFor(model)?.excluded === "verification-required" ? "Details & verify " : "Details for ") + info.title}
+                          onClick={() => setDetails(model)}>{advice.rowFor(model)?.excluded === "verification-required" ? "Details & verify" : "Details"}</button>}
                         {isActive ? (
                           <button type="button" className="btn" onClick={() => handleUnloadModel()} disabled={isUnloading}>
                             {isUnloading && <Loader2 size={14} className="models-spin" aria-hidden="true" />}
@@ -2236,7 +2244,7 @@ function ModelManager({
       </div>
 
       {details && activeTab === "models" && (
-        <ModelDetails model={getLocalModelInfo(details.filename) || details} onVerified={fetchModels} onClose={() => setDetails(null)}
+        <ModelDetails fit={advice.rowFor(details)} model={getLocalModelInfo(details.filename) || details} onVerified={fetchModels} onClose={() => setDetails(null)}
           runtime={backendInfo.contextModel === details.filename && activeLlmModel === details.filename ? backendInfo : null} />
       )}
 

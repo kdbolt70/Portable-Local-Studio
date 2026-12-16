@@ -9,12 +9,14 @@ import {
   stopServer,
   getDownloadProgress,
   getLlmStatus,
+  getModelFit,
   getTextInventory,
   streamChatWithLlm,
   startLlm,
   stopLlm,
 } from "../services/api";
 import katex from "katex";
+import { checkedOptions } from "../services/modelAdvice";
 import ChatModelPicker from "./ChatModelPicker";
 import { modelName, historyForModel, switchWarnings, loadSelection } from "../services/chatModels";
 import LibraryPicker from "./LibraryPicker";
@@ -127,6 +129,7 @@ function TextChat({
   showAlert, 
   showConfirm, 
   textSettings, 
+  recommendationChoice,
   setTextSettings, 
   setActiveModel, 
   setServerRunning,
@@ -563,7 +566,7 @@ function TextChat({
     followGenerationRef.current = distanceFromBottom <= 24;
   };
 
-  const handleModelChange = async (filename) => {
+  const handleModelChange = async (filename, advice) => {
     if (isBusy || switching.current) return;
     const model = models.find(item => item.filename === filename);
     if (filename && !model) return;
@@ -575,7 +578,7 @@ function TextChat({
         const warnings = switchWarnings(model, {
           images: messages.some(messageContainsImage) || attachments.some(a => a.type === "image"),
           tokens: contextUsed + estimateTokens(input),
-          contextSize: textSettings?.contextSize,
+          contextSize: advice?.settings.contextSize ?? textSettings?.contextSize,
         });
         const image = await getBackendStatus().catch(() => null);
         if (image?.ready) warnings.push("The image generation model will be unloaded to free memory.");
@@ -588,12 +591,14 @@ function TextChat({
 
         setIsBusy(true);
         setLoadingModel(filename);
+        const suggested = await checkedOptions(advice, filename, getModelFit);
+        if (cancelLoad.current) return;
         if (image?.ready) {
           await stopServer();
           setServerRunning?.(false);
         }
         const result = await loadSelection(startLlm, filename,
-          { ...buildTextStartOptions(textSettings), reviewedWarning: model.eligibility?.warning },
+          { ...buildTextStartOptions(textSettings), ...suggested, reviewedWarning: model.eligibility?.warning },
           showConfirm, () => cancelLoad.current);
         if (!result) {
           await refreshModels();
@@ -1144,7 +1149,7 @@ function TextChat({
           </div>
 
           <div className="chat-composer-toolbar-right">
-            {!dictating && <ChatModelPicker models={models} active={selectedModel} lastUsed={previous?.filename} busy={isBusy}
+            {!dictating && <ChatModelPicker models={models} choice={recommendationChoice} settings={textSettings} visible={visible} active={selectedModel} lastUsed={previous?.filename} busy={isBusy}
               onSelect={handleModelChange} onOpen={() => refreshModels().catch(() => {})}
               onManage={() => setActiveTab?.("models")} />}
             {features.chatDictation && visible && (

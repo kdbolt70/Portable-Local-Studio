@@ -27,6 +27,20 @@ function gguf(name, architecture, template) {
 function describe(file) {
   return { filename: path.basename(file), ...describeModel(file, fs.statSync(file), loadCatalog(dir)) };
 }
+test("quality scores require the reviewed file and do not expose review notes", () => {
+  const file = gguf("rated.gguf", "llama", "{{ messages }}");
+  const stat = fs.statSync(file);
+  const quality = { suite: "smoke-v1", chat: 2, reasoning: 1, retrieval: 0, coding: 2, vision: null };
+  const entry = { file: "rated.gguf", sha256: "d".repeat(64), sizeBytes: stat.size, mtimeMs: stat.mtimeMs,
+    quality: { ...quality, notes: "private" } };
+  const catalog = new Map([[entry.file, entry]]);
+  assert.deepEqual(describeModel(file, stat, catalog).catalog.quality, quality);
+  entry.quality.chat = 99;
+  assert.equal(describeModel(file, stat, catalog).catalog.quality, undefined);
+  entry.quality = quality;
+  entry.sizeBytes++;
+  assert.equal(describeModel(file, stat, catalog).catalog, null);
+});
 test("metadata after a large vocabulary controls Think regardless of the name", () => {
   const model = describe(gguf("plain.gguf", "qwen3", "{% if enable_thinking %}...{% endif %}"));
   assert.equal(resolveFeatures(model, []).supportsThinking, true);

@@ -889,13 +889,19 @@ export async function deleteTtsOutput(filename) {
 }
 
 export async function getModelFit(settings = {}, signal) {
-  const { preferredBackend, contextSize, gpuLayers, cacheTypeK, cacheTypeV,
+  const { preference, preferredBackend, contextSize, gpuLayers, cacheTypeK, cacheTypeV,
     batchSize, ubatchSize, flashAttn, mmap } = settings;
-  const res = await fetch("/api/llm/fit", {
+  const probe = () => fetch("/api/llm/fit", {
     method: "POST", signal, headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ preferredBackend, contextSize, gpuLayers, cacheTypeK, cacheTypeV,
+    body: JSON.stringify({ preference, preferredBackend, contextSize, gpuLayers, cacheTypeK, cacheTypeV,
       batchSize, ubatchSize, flashAttn, mmap }),
   });
+  let res = await probe();
+  // A cancelled probe can briefly retain the server's single fit slot.
+  if (res.status === 409 && !signal?.aborted) {
+    await new Promise(resolve => setTimeout(resolve, 350));
+    res = await probe();
+  }
   return readJsonResponse(res, "Could not read model fit estimates.");
 }
 

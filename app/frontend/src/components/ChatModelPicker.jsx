@@ -2,11 +2,21 @@ import "../styles/chat-models.css";
 import React, { useRef, useEffect } from "react";
 import { ChevronDown, Power, X } from "lucide-react";
 import { modelName, modelDetails } from "../services/chatModels";
+import ModelDetails from "./ModelDetails";
+import { FitBadge, ModelAdvice, useModelAdvice } from "./ModelAdvice";
 
-export default function ChatModelPicker({ models, active, lastUsed, busy, onSelect, onOpen, onManage }) {
+export default function ChatModelPicker({ models, active, lastUsed, busy, onSelect, onOpen, onManage, choice, settings, visible }) {
   const trigger = useRef(null);
   const dialog = useRef(null);
   const current = models.find(model => model.filename === active);
+  const [opened, setOpened] = React.useState(false);
+  const [details, setDetails] = React.useState(null);
+  const inspected = models.find(model => model.filename === details);
+  const advice = useModelAdvice(opened && visible && !busy, models, active, settings, choice[0]);
+
+  useEffect(() => {
+    if (!visible) dialog.current?.close();
+  }, [visible]);
 
   useEffect(() => {
     const close = () => dialog.current?.close();
@@ -15,6 +25,7 @@ export default function ChatModelPicker({ models, active, lastUsed, busy, onSele
   }, []);
 
   function open() {
+    setOpened(true);
     onOpen();
     const panel = dialog.current;
     const rect = trigger.current.getBoundingClientRect();
@@ -22,8 +33,8 @@ export default function ChatModelPicker({ models, active, lastUsed, busy, onSele
     panel.showModal();
     const above = rect.top > window.innerHeight - rect.bottom;
     const space = (above ? rect.top : window.innerHeight - rect.bottom) - 20;
-    const centered = space < 390;
-    const height = Math.min(520, centered ? window.innerHeight - 32 : space);
+    const centered = space < 480;
+    const height = Math.min(640, centered ? window.innerHeight - 32 : space);
     const left = Math.max(10, Math.min(rect.right - panel.offsetWidth, window.innerWidth - panel.offsetWidth - 10));
     Object.assign(panel.style, {
       left: centered ? "50%" : left + "px",
@@ -35,9 +46,9 @@ export default function ChatModelPicker({ models, active, lastUsed, busy, onSele
     (panel.querySelector('[aria-pressed="true"]') || panel.querySelector("[data-last-used]") || panel.querySelector("[data-choice]:enabled"))?.focus();
   }
 
-  function select(filename) {
+  function select(filename, recommendation) {
     dialog.current.close();
-    if (filename !== active) onSelect(filename);
+    if (filename !== active) onSelect(filename, recommendation);
   }
 
   return (
@@ -49,6 +60,7 @@ export default function ChatModelPicker({ models, active, lastUsed, busy, onSele
         <ChevronDown size={15} aria-hidden="true" />
       </button>
       <dialog ref={dialog} className="chat-model-panel" aria-label="Choose a chat model"
+        onClose={() => { setOpened(false); setDetails(null); }}
         onClick={event => {
           if (event.target !== dialog.current) return;
           const box = dialog.current.getBoundingClientRect();
@@ -58,6 +70,7 @@ export default function ChatModelPicker({ models, active, lastUsed, busy, onSele
           <strong>Chat models</strong>
           <button type="button" aria-label="Close model picker" onClick={() => dialog.current.close()}><X size={17} /></button>
         </header>
+        {models.length > 0 && <ModelAdvice compact advice={advice} choice={choice} busy={busy} onLoad={select} />}
         <div className="chat-model-choices">
           {!models.length && <p>No chat models found. Add one in Models.</p>}
           {models.map(model => {
@@ -65,7 +78,8 @@ export default function ChatModelPicker({ models, active, lastUsed, busy, onSele
             const previous = !active && lastUsed === model.filename;
             const label = model.eligibility?.label;
             return (
-              <button key={model.filename} type="button" data-choice="" data-last-used={previous || undefined} aria-pressed={loaded}
+              <div key={model.filename} className="chat-choice-row">
+              <button type="button" data-choice="" data-last-used={previous || undefined} aria-pressed={loaded}
                 disabled={model.missing} title={model.filename} onClick={() => select(model.filename)}>
                 <span className="chat-model-choice-title">
                   <strong>{modelName(model)}</strong>
@@ -75,7 +89,12 @@ export default function ChatModelPicker({ models, active, lastUsed, busy, onSele
                 </span>
                 {model.catalog?.description && <span>{model.catalog.description}</span>}
                 <small>{model.missing ? "File unavailable" : modelDetails(model)}</small>
+                {!loaded && <FitBadge advice={advice} model={model} />}
               </button>
+              {advice.rowFor(model)?.excluded === "verification-required" &&
+                <button className="chat-choice-verify" type="button" aria-label={"Verify " + modelName(model)}
+                  onClick={() => setDetails(model.filename)}>Verify</button>}
+              </div>
             );
           })}
         </div>
@@ -84,6 +103,8 @@ export default function ChatModelPicker({ models, active, lastUsed, busy, onSele
           {active && <button type="button" onClick={() => select("")}><Power size={14} /> Unload</button>}
         </footer>
       </dialog>
+      {inspected && <ModelDetails model={inspected} fit={advice.rowFor(inspected)}
+        onClose={() => setDetails(null)} onVerified={onOpen} />}
     </div>
   );
 }

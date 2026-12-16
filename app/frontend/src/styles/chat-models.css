@@ -6,7 +6,7 @@
   inset: auto;
   margin: 0;
   padding: 0;
-  width: min(390px, calc(100vw - 20px));
+  width: min(470px, calc(100vw - 20px));
   box-sizing: border-box;
   border: 1px solid var(--border-color);
   border-radius: 18px;
@@ -58,7 +58,10 @@
 .chat-model-panel button:disabled { opacity: .65; cursor: default; }
 .chat-model-choices { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 6px 6px; }
 .chat-model-choices p { padding: 0 10px; }
-.chat-model-choices button {
+.chat-choice-row { display: flex; align-items: center; gap: 4px; }
+.chat-model-choices .chat-choice-verify { color: var(--action); font-weight: 600; font-size: .82rem; }
+.chat-model-choices button[data-choice] {
+  min-width: 0;
   width: 100%;
   flex-direction: column;
   align-items: stretch;
@@ -69,7 +72,8 @@
   overflow-wrap: anywhere;
 }
 .chat-model-choices button[aria-pressed="true"] { background: var(--sidebar-active, var(--md-sys-color-primary-container)); }
-.chat-model-choice-title strong { flex: 1; }
+.chat-model-choice-title { flex-wrap: wrap; }
+.chat-model-choice-title strong { flex: 1 1 140px; }
 .chat-model-choices button > span + span, .chat-model-choices small {
   font-size: .8rem;
   color: var(--md-sys-color-on-surface-variant);

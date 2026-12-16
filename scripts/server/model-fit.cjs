@@ -1,8 +1,11 @@
 const { resolveFeatures } = require("./model-catalog.cjs");
 
+const { targets, review, configurations, describeConfiguration, rank } = require("./model-ranking.cjs");
+
 const integer = (min, max) => n => Number.isInteger(n) && n >= min && n <= max;
 const cacheType = type => ["q4_0", "q8_0", "f16"].includes(type);
 const validators = {
+  preference: key => typeof key === "string" && Object.hasOwn(targets, key),
   preferredBackend: key => ["auto", "cpu", "vulkan", "cuda", "hip", "rocm", "sycl", "metal", "system"].includes(key),
   contextSize: n => n === 0 || integer(512, 32768)(n),
   gpuLayers: integer(-1, 1024),
@@ -70,18 +73,8 @@ function assess(pools, backend, snapshot, projectorMiB = 0, fileMiB = 0) {
   return { ...memory, fit: "fits", reason: gpu.length ? "headroom" : "cpu-only" };
 }
 
-function pickRecommendation(rows) {
-  const candidates = rows.filter(row => row.eligible && row.fit === "fits" &&
-    ["general", "multimodal"].includes(row.category) && !row.projectorMiB);
-  // Prefer accelerated chat, then the largest spare margin in the limiting pool.
-  const margin = r => Math.min(r.ram.remaining - r.ram.reserve,
-    r.vram ? r.vram.remaining - r.vram.reserve : Infinity);
-  candidates.sort((a, b) => Number(b.accelerated) - Number(a.accelerated) ||
-    margin(b) - margin(a) || a.id.localeCompare(b.id));
-  return candidates[0]?.filename || null;
-}
-
 async function evaluateLibrary({ models, settings, candidates, saved, resolve, probe, snapshot, signal }) {
+  const { preference = "balanced", ...requested } = settings;
   const rows = [];
   for (const model of models) {
     if (model.isProjector) continue;
@@ -94,21 +87,43 @@ async function evaluateLibrary({ models, settings, candidates, saved, resolve, p
       row.reason = "review-required";
       continue;
     }
-    const backend = orderBackends(candidates, settings.preferredBackend, saved[model.filename]?.preferredBackend)[0];
+    const ordered = orderBackends(candidates, requested.preferredBackend, saved[model.filename]?.preferredBackend);
+    const backend = ordered[0];
     if (!backend) { row.reason = "no-backend"; continue; }
     const { projector } = resolveFeatures(model, models);
     if (model.catalog?.visionProjector && !projector) { row.reason = "missing-projector"; continue; }
     row.projectorMiB = projector ? Math.ceil(projector.sizeBytes / 2 ** 20) : 0;
     const fileMiB = Math.ceil(model.sizeBytes / 2 ** 20);
-    row.backend = backend.key;
-    row.settings = resolve(model.filename, settings, backend, projector);
-    if (signal.aborted) { row.reason = "cancelled"; continue; }
-    const result = await probe(model, backend, row.settings, signal);
-    if (result.error) { row.reason = result.error; continue; }
-    row.pools = result.pools;
-    row.evidence = "llama-fit-params";
-    row.accelerated = result.pools.some(p => p.id !== "Host" && p.weights > 0);
-    Object.assign(row, assess(row.pools, backend, snapshot, row.projectorMiB, fileMiB));
+    // Share identical probes between the original preview, optimizer and manual hints.
+    const estimates = new Map();
+    async function estimate(target, input) {
+      const effective = resolve(model.filename, input, target, projector);
+      const key = JSON.stringify([target.key, effective]);
+      if (estimates.has(key)) return estimates.get(key);
+      const result = signal.aborted ? { error: "cancelled" } : await probe(model, target, effective, signal);
+      const value = { backend: target.key, settings: effective, fit: "unknown", reason: result.error };
+      if (result.pools) {
+        Object.assign(value, { pools: result.pools, evidence: "llama-fit-params",
+          accelerated: result.pools.some(p => p.id !== "Host" && p.weights > 0) },
+          assess(result.pools, target, snapshot, row.projectorMiB, fileMiB));
+      }
+      estimates.set(key, value);
+      return value;
+    }
+    Object.assign(row, await estimate(backend, requested), review(model, projector));
+    if (!row.excluded && !snapshot.activeModel) {
+      const unavailable = new Set();
+      for (const { backend: target, input } of configurations(model, requested, ordered, preference)) {
+        if (signal.aborted) break;
+        if (unavailable.has(target)) continue;
+        const trial = await estimate(target, input);
+        if (trial.fit === "unknown") unavailable.add(target);
+        if (trial.fit !== "fits") continue;
+        row.configuration = describeConfiguration(trial, trial.settings, target, fileMiB);
+        break;
+      }
+      if (!row.configuration) row.excluded = "no-fitting-configuration";
+    }
     if (row.fit !== "tight" && row.fit !== "unlikely") continue;
     const cpu = candidates.find(b => b.key === "cpu");
     const alternatives = [];
@@ -123,16 +138,21 @@ async function evaluateLibrary({ models, settings, candidates, saved, resolve, p
     if (cpu && backend !== cpu) alternatives.push([cpu, { preferredBackend: "cpu", contextSize: Math.min(2048, row.settings.contextSize) }]);
     for (const [target, change] of alternatives) {
       if (signal.aborted) break;
-      const adjusted = resolve(model.filename, { ...settings, ...change }, target, projector);
-      const trial = await probe(model, target, adjusted, signal);
-      if (trial.pools && assess(trial.pools, target, snapshot, row.projectorMiB, fileMiB).fit === "fits") {
+      const trial = await estimate(target, { ...requested, ...change });
+      if (trial.fit === "fits") {
         row.suggestion = change;
         break;
       }
     }
   }
-  return { snapshot, unit: "MiB", provisional: true, models: rows,
-    recommendation: snapshot.activeModel ? null : pickRecommendation(rows) };
+  const { ranking, decidingFactor } = signal.aborted || snapshot.activeModel ? { ranking: [] } : rank(rows, preference);
+  const winner = rows.find(row => row.filename === ranking[0]);
+  const reason = signal.aborted ? "cancelled" : snapshot.activeModel ? "worker-active" :
+    winner ? decidingFactor : rows.some(row => row.excluded === "verification-required") ?
+      "verification-required" : "no-qualified-model";
+  return { snapshot, unit: "MiB", provisional: true, models: rows, preference, ranking,
+    recommendation: winner?.filename ?? null, recommendedSettings: winner?.configuration.settings ?? null,
+    recommendationReason: reason };
 }
 
-module.exports = { validSettings, orderBackends, assess, pickRecommendation, evaluateLibrary };
+module.exports = { validSettings, orderBackends, assess, evaluateLibrary };

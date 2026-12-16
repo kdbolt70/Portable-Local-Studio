@@ -4,6 +4,16 @@ const { readGguf } = require("./gguf.cjs");
 
 const states = new Set(["detected", "verified", "unsupported", "unknown"]);
 const digest = /^[a-f0-9]{64}$/;
+// Two reviewed prompts per dimension. Null means untested, 0 means both failed.
+function publicQuality(review) {
+  if (review?.suite !== "smoke-v1") return undefined;
+  const result = { suite: review.suite };
+  for (const key of ["chat", "reasoning", "retrieval", "coding", "vision"]) {
+    if (![null, 0, 1, 2].includes(review[key])) return undefined;
+    result[key] = review[key];
+  }
+  return result;
+}
 // Only public repository coordinates and a license label travel with the disk.
 // Never forward credentials, query strings or private review notes.
 function publicSource(source) {
@@ -71,6 +81,7 @@ function describeModel(file, stat, catalog) {
     reviewNote: entry ? undefined : reviewNote,
     catalog: entry && {
       source: publicSource(entry.source),
+      quality: publicQuality(entry.quality),
       included: entry.included === true,
       id: entry.id, name: entry.name, publisher: entry.publisher, description: entry.description,
       category: entry.category, status: entry.status, sha256: entry.sha256,
@@ -105,4 +116,4 @@ function resolveFeatures(model, models, requested) {
   const isMultimodal = !!projector || !!expected || ["detected", "verified"].includes(capabilities?.vision);
   return { supportsThinking, isMultimodal, projector };
 }
-module.exports = { fingerprint, rememberDigest, publicSource, loadCatalog, describeModel, resolveFeatures, matchingProjectors };
+module.exports = { fingerprint, rememberDigest, publicSource, publicQuality, loadCatalog, describeModel, resolveFeatures, matchingProjectors };

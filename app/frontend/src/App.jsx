@@ -165,6 +165,7 @@ function App() {
     backendType: "auto",
   });
 
+  const recommendationChoice = useState("balanced");
   const [textSettings, setTextSettings] = useState(() => {
     const saved = localStorage.getItem("pepper.textPreferences");
     if (saved) {
@@ -813,6 +814,7 @@ function App() {
 
         <div style={{ display: activeTab === "models" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
           <ModelManager
+            recommendationChoice={recommendationChoice}
             activeModel={activeModel}
             setActiveModel={setActiveModel}
             serverRunning={serverRunning}
@@ -832,6 +834,7 @@ function App() {
         <LibraryBrowser visible={activeTab === "library"} lookup={lookup} onOpen={rememberSource} />
         <div style={{ display: activeTab === "chat" || activeTab === "home" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
           <TextChat
+            recommendationChoice={recommendationChoice}
             visible={activeTab === "chat" || activeTab === "home"}
             home={activeTab === "home"}
             newChat={newChat}

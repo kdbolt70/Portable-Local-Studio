@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const { parseFit, createFitProbe } = require("../server/fit-probe.cjs");
-const { validSettings, orderBackends, assess, evaluateLibrary, pickRecommendation } = require("../server/model-fit.cjs");
+const { validSettings, orderBackends, assess, evaluateLibrary } = require("../server/model-fit.cjs");
 
 const time = Date.now();
 const snapshot = { time, ramFreeMiB: 8192, gpuName: "Radeon", vramFreeMiB: 8192,
@@ -13,7 +13,10 @@ const device = { id: "Vulkan0", name: "Radeon", vram_gb: 12, memory_kind: "likel
 const vulkan = { key: "vulkan", devices: [device] };
 const cpu = { key: "cpu", devices: [] };
 const pools = parseFit("Vulkan0 4185 272 286 \r\nHost 281 0 36 \r\n");
-const chat = { filename: "chat.gguf", sizeBytes: 4400 * 2 ** 20, catalog: { category: "general", id: "chat" },
+const quality = { suite: "smoke-v1", chat: 1, reasoning: 2, retrieval: 2, coding: 1, vision: null };
+const chat = { filename: "chat.gguf", sizeBytes: 4400 * 2 ** 20,
+  catalog: { category: "general", id: "chat", included: true, status: "testing", quality },
+  capabilities: { chat: "verified" },
   eligibility: { manual: true, recommend: true }, metadata: { blockCount: 32 } };
 const options = {
   settings: { contextSize: 8192, gpuLayers: -1 }, models: [chat], saved: {}, candidates: [vulkan, cpu],
@@ -140,11 +143,12 @@ test("resolve the catalog projector and withhold a winner for approximate vision
 
 test("an alternative is offered only after another estimate fits", async () => {
   for (const target of ["context", "layers", "cpu", "none"]) {
-    const report = await evaluateLibrary({ ...options, probe: async (_, backend, settings) => {
-      if (target === "context" && settings.contextSize === 4096 || target === "layers" && settings.gpuLayers === 16) return { pools };
-      if (backend === cpu) return target === "cpu" ? { pools: parseFit("Host 4500 200 200") } : { error: "probe-failed" };
-      return { pools: parseFit("Vulkan0 8100 300 200\nHost 300 0 20") };
-    } });
+    const report = await evaluateLibrary({ ...options, settings: { ...options.settings, preferredBackend: "vulkan" },
+      probe: async (_, backend, settings) => {
+        if (target === "context" && settings.contextSize === 4096 || target === "layers" && settings.gpuLayers === 16) return { pools };
+        if (backend === cpu) return target === "cpu" ? { pools: parseFit("Host 4500 200 200") } : { error: "probe-failed" };
+        return { pools: parseFit("Vulkan0 8100 300 200\nHost 300 0 20") };
+      } });
     assert.equal(report.models[0].fit, "unlikely");
     assert.equal(report.recommendation, null);
     assert.deepEqual(report.models[0].suggestion, {
@@ -154,11 +158,12 @@ test("an alternative is offered only after another estimate fits", async () => {
 });
 
 test("one eligible winner, stable tie break, no winner with an active worker or absent probe", async () => {
-  const { models, recommendation } = await evaluateLibrary(options);
+  const { recommendation } = await evaluateLibrary(options);
   assert.equal(recommendation, "chat.gguf");
-  const alternative = { ...models[0], filename: "a.gguf", id: "a" };
-  assert.equal(pickRecommendation([...models, alternative]), "a.gguf");
-  assert.equal(pickRecommendation([alternative, ...models]), "a.gguf");
+  const alternative = { ...chat, filename: "a.gguf", catalog: { ...chat.catalog, id: "a" } };
+  for (const pair of [[chat, alternative], [alternative, chat]]) {
+    assert.equal((await evaluateLibrary({ ...options, models: pair })).recommendation, "a.gguf");
+  }
   assert.equal((await evaluateLibrary({ ...options, snapshot: { ...snapshot, activeModel: "other" } })).recommendation, null);
   const result = await evaluateLibrary({ ...options, probe: async () => ({ error: "tool-unavailable" }) });
   assert.equal(result.models[0].fit, "unknown");

@@ -4093,6 +4093,10 @@ function getLlmFeatures(filename, settings, benchmark = false) {
   const selected = models.find(m => m.filename === filename);
   checkSelection(selected, settings, benchmark);
   const features = resolveFeatures(selected, models, settings.mmproj);
+  if (settings.automatic === true && (getActiveHeavyRuntime() ||
+      (selected.catalog?.visionProjector && !features.projector))) {
+    throw Object.assign(new Error("The runtime or paired model files changed. Refresh the recommendation."), { statusCode: 409 });
+  }
   return { ...features, choice: choiceFor(selected), displayName: selected.catalog?.name || selected.metadata?.name };
 }
 
@@ -6033,6 +6037,18 @@ const server = http.createServer(async (req, res) => {
       const workerChanged = [llmProc, backendProc, openvinoProc].some((proc, index) => proc !== workers[index]);
       if (workerChanged || currentRuntime?.type !== activeRuntime?.type || currentRuntime?.model !== activeRuntime?.model || !modelStorageAvailable()) {
         return json(res, 409, { error: "Runtime changed. Refresh model fit." });
+      }
+      if (report.ranking.length) {
+        // A refreshed inventory invalidates session hashes if a model or its
+        // projector was replaced while the asynchronous probes were running.
+        const current = modelInventory(loadCatalog(LLM_MODELS)).models;
+        const changed = report.ranking.some(filename => {
+          const before = models.find(m => m.filename === filename);
+          const after = current.find(m => m.filename === filename);
+          return !after?.eligibility.recommend || after.visionAvailable !== before.visionAvailable ||
+            JSON.stringify(after.catalog) !== JSON.stringify(before.catalog);
+        });
+        if (changed) return json(res, 409, { error: "Model inventory changed. Refresh model fit." });
       }
       return json(res, 200, { ok: true, ...report, catalogWarning: policy.warning });
     } catch (error) {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ExternalLink, X } from "lucide-react";
+import { FitDetails } from "./ModelAdvice";
 import { formatBytes, verifyModel } from "../services/api";
 import { modelName, publisher } from "../services/chatModels";
 import "../styles/model-details.css";
@@ -75,7 +76,7 @@ function FileCheck({ model, files, onVerified }) {
   );
 }
 
-export default function ModelDetails({ model, runtime, onClose, onVerified }) {
+export default function ModelDetails({ model, runtime, onClose, onVerified, fit }) {
   const dialog = useRef(null);
   const meta = model.metadata || {};
   const record = model.catalog;
@@ -108,6 +109,8 @@ export default function ModelDetails({ model, runtime, onClose, onVerified }) {
         </p> : record?.description && <p>{record.description}</p>}
         {!model.missing && model.eligibility?.reason && <p className="model-check-alert">{model.eligibility.reason}</p>}
         {model.identity === "verified" && <p>Checksum verified for this Studio session.</p>}
+        <FitDetails row={fit} />
+        <FileCheck model={model} files={files} onVerified={onVerified} />
         <section>
           <h3>Capabilities</h3>
           <dl className="model-capabilities">
@@ -151,7 +154,6 @@ export default function ModelDetails({ model, runtime, onClose, onVerified }) {
             <Fact label="License">{source?.license || (record ? "Pending review" : "Unknown")}</Fact>
           </dl>
         </section>
-        <FileCheck model={model} files={files} onVerified={onVerified} />
         <details>
           <summary>Technical details</summary>
           <dl>
