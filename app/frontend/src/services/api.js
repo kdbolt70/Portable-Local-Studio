@@ -509,6 +509,7 @@ export async function chatWithLlm(messages, options = {}) {
       seed: options.seed,
       stop: options.stop,
       libraryIds: options.libraryIds,
+      autoSources: options.autoSources,
       useWeb: options.useWeb === true,
       webQuery: options.useWeb === true ? options.webQuery : undefined,
       timeFilter: options.timeFilter || "any",
@@ -521,6 +522,7 @@ export async function chatWithLlm(messages, options = {}) {
     content,
     usage: data?.usage || null,
     webSources: data?.web_sources || [],
+    ...(data?.auto_sources && { autoSources: data.auto_sources }),
     ...(data?.library_warnings?.length ? { libraryWarnings: data.library_warnings } : {}),
   };
 }
@@ -546,6 +548,7 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
       seed: options.seed,
       stop: options.stop,
       libraryIds: options.libraryIds,
+      autoSources: options.autoSources,
       useWeb: options.useWeb === true,
       webQuery: options.useWeb === true ? options.webQuery : undefined,
       timeFilter: options.timeFilter || "any",
@@ -572,6 +575,7 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
   let finishReason = null;
   let webSources = [];
   let libraryContext;
+  let autoSources;
   let libraryWarnings = [];
 
   const normalizeTextDelta = (value) => {
@@ -618,6 +622,7 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
     if (eventName === "web_sources") {
       webSources = parsed.sources || [];
       libraryContext = parsed.library_context;
+      autoSources = parsed.auto_sources;
       libraryWarnings = parsed.library_warnings || [];
       return false;
     }
@@ -668,6 +673,7 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
     if (!finished && buffer.trim()) consumeEvent(buffer);
     if (!content && !reasoningContent) throw new Error("The text model returned an empty streamed response.");
     return { content, reasoningContent, usage, timings, finishReason, webSources,
+      ...(autoSources && { autoSources }),
       ...(libraryContext ? { libraryContext } : {}),
       ...(libraryWarnings.length ? { libraryWarnings } : {}) };
   } finally {

@@ -101,11 +101,20 @@ async function collections(ids) {
 
 // Home checks only approved manifest entries and file metadata. Full Library
 // and original-file access still verify the contents independently.
-async function collectionSummary() {
+async function collectionSummary(forSearch = false) {
   const { entries, warnings } = await collections();
   const libraries = [];
-  for (const { root, manifest, files } of entries) {
+  for (const { root, manifest, files, stats } of entries) {
     if (!files.size) continue;
+    if (forSearch) {
+      // Only approved manifests participate. Verify individual PDFs on retrieval.
+      if (manifest.documents.length && stats?.lexical !== 0) libraries.push({
+        id: "soma:" + manifest.id, provider: "soma", type: manifest.type,
+        title: manifest.name, description: manifest.description, count: manifest.documents.length,
+        topics: manifest.topics, questions: manifest.exampleQuestions,
+      });
+      continue;
+    }
     try {
       for (const record of files.values()) {
         const file = path.join(root, record.path);
@@ -236,7 +245,7 @@ function evidenceLine(lines, hit, query) {
   return best;
 }
 
-async function searchCollections(query, ids, warnings) {
+async function searchCollections(query, ids, warnings, automatic = false) {
   const { entries } = await collections(ids);
   const passages = [];
   // Give every selected project a chance, even if another dominates the ranking.
@@ -249,13 +258,19 @@ async function searchCollections(query, ids, warnings) {
     // Keep each collection's citation budget. If SOMA cannot complete the
     // hybrid query, retry with the same collection scope and vector search.
     let results;
-    try {
-      ({ results } = await soma("search.hybrid", [query], options));
-      if (!Array.isArray(results)) throw new Error("Invalid hybrid search results.");
-    } catch {
-      ({ results } = await soma("search.vector", [query], options));
+    if (automatic) {
+      // Avoid running query expansion for each project on every chat turn.
+      ({ results } = await soma("search.vector", [query], options, 8000));
       if (!Array.isArray(results)) throw new Error("Invalid vector search results.");
-      warnings.push("Hybrid search was unavailable for " + manifest.name + ". Used semantic search.");
+    } else {
+      try {
+        ({ results } = await soma("search.hybrid", [query], options));
+        if (!Array.isArray(results)) throw new Error("Invalid hybrid search results.");
+      } catch {
+        ({ results } = await soma("search.vector", [query], options));
+        if (!Array.isArray(results)) throw new Error("Invalid vector search results.");
+        warnings.push("Hybrid search was unavailable for " + manifest.name + ". Used semantic search.");
+      }
     }
     for (const hit of results) {
       const file = matchedFile(hit, entry);

@@ -11,6 +11,7 @@ export function answerSource(message) {
   if (message.role !== "assistant" || message.error ||
       (message.generationStats && message.generationStats.status !== "complete")) return null;
   const sources = message.webSources || [];
+  const auto = message.generationStats?.autoSources;
   const local = sources.filter(s => ["soma","kiwix","personal"].includes(s.provider));
   if (local.length) {
     // Count each supplied reference once, ignoring invented citation IDs.
@@ -20,9 +21,13 @@ export function answerSource(message) {
       .map(m => Number(m[1])).filter(index => valid.has(index)));
     const count = message.generationStats?.selectionCount;
     const scope = count && (count + (message.libraryWarnings?.length ? " selected" : " searched"));
-    return { label: ["Library answer", scope, local.length + " supplied", cited.size + " cited"].filter(Boolean).join(" · ") };
+    return { label: [auto ? "Library answer · Auto" : "Library answer", scope, local.length + " supplied", cited.size + " cited"].filter(Boolean).join(" · ") };
   }
   if (message.generationStats?.web || sources.length) return { label: sources.length ? "Web answer" : "Web requested · No web sources returned" };
+  if (auto && auto.outcome !== "skipped") {
+    const reason = auto.outcome === "unavailable" ? "Library search incomplete" : "No matching local references";
+    return { label: (auto.withheld ? "Auto" : "General knowledge") + " · " + reason, retry: true };
+  }
   if (message.generationStats?.library) return { label: "Library requested · No sources returned" };
   if (!message.generationStats?.general) return { label: "No sources recorded", retry: true };
   return { label: (message.generationStats.attachment ? "Chat with attachments" : "General knowledge") +

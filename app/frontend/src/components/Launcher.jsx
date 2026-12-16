@@ -96,7 +96,7 @@ export default function Launcher({ suggest, composer, search, setSearch, draft, 
         <LibraryLink openLibrary={openLibrary}><Library size={17} aria-hidden="true" />Browse Library</LibraryLink>
       </div>
       <p className="home-description">{search ? "Find articles, books, and documents without using AI." :
-        "Get an AI-generated answer. Select sources to use your library."}</p>
+        "Ask a question or choose how to use your offline library."}</p>
       {search ? <form role="search" className="chat-composer-inner launcher-search"
         onSubmit={e => { e.preventDefault(); if (draft.trim()) openLibrary(draft.trim()); }}>
         <input autoFocus type="search" aria-label="Search Library" maxLength={500}

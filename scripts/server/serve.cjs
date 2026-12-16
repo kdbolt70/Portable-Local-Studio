@@ -6623,11 +6623,13 @@ async function augmentChat(messages, body) {
   if (body.libraryIds !== undefined && !Array.isArray(body.libraryIds)) {
     throw new Error("Invalid library selection.");
   }
-  if (body.libraryIds?.length) {
+  const automatic = body.autoSources === true;
+  if (automatic && body.libraryIds?.length) throw new Error("Choose automatic or manual sources.");
+  if (automatic || body.libraryIds?.length) {
     // Enforce local-only retrieval for API clients too. Never retry a library failure on the web.
     if (body.useWeb || body.use_web) throw new Error("Choose Library or Web for this message.");
     if (messages.at(-1)?.role !== "user") throw new Error("Library search requires a user question.");
-    return libraryChat(messages, body.libraryIds, getMessageText);
+    return libraryChat(messages, body.libraryIds, getMessageText, automatic);
   }
   if (body.useWeb !== true && body.use_web !== true) {
     return { messages, webSources: [], webContext: "" };
@@ -6663,6 +6665,17 @@ async function doLlmChat(req, res, body, retryCount = 0) {
     const isStream = body.stream === true;
     const rawMessages = Array.isArray(body.messages) ? body.messages : [];
     const webAugmentation = await augmentChat(rawMessages, body);
+    // For safety topics with no supporting passage, return a fixed response
+    // rather than asking the model to improvise from memory.
+    if (webAugmentation.insufficientEvidence) {
+      const content = "I couldn't verify this in the local library. For safety, please check an authoritative source before acting.";
+      const metadata = { sources: [], auto_sources: { ...webAugmentation.autoSources, withheld: true } };
+      if (!isStream) return json(res, 200, { auto_sources: metadata.auto_sources,
+        choices: [{ message: { role: "assistant", content }, finish_reason: "stop" }] });
+      res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store" });
+      res.write("event: web_sources\ndata: " + JSON.stringify(metadata) + "\n\n");
+      return res.end("data: " + JSON.stringify({ choices: [{ delta: { content }, finish_reason: "stop" }] }) + "\n\ndata: [DONE]\n\n");
+    }
     const requestData = JSON.stringify({
       model: llmSettings.model || "local-model",
       messages: webAugmentation.messages,
@@ -6725,9 +6738,9 @@ async function doLlmChat(req, res, body, retryCount = 0) {
         const socket = res.socket || res.connection;
         socket?.setNoDelay?.(true);
         res.flushHeaders?.();
-        if (webAugmentation.webSources.length) {
+        if (webAugmentation.webSources.length || webAugmentation.autoSources) {
           const metadata = { sources: webAugmentation.webSources, library_warnings: webAugmentation.libraryWarnings,
-            library_context: webAugmentation.libraryContext };
+            library_context: webAugmentation.libraryContext, auto_sources: webAugmentation.autoSources };
           res.write(`event: web_sources\ndata: ${JSON.stringify(metadata)}\n\n`);
         }
         clientRes.on("data", (chunk) => res.write(chunk));
@@ -6762,6 +6775,7 @@ async function doLlmChat(req, res, body, retryCount = 0) {
     } else {
       try {
         const result = await requestJson(`http://127.0.0.1:${PORT_LLM}/v1/chat/completions`, JSON.parse(requestData), 300000);
+        if (webAugmentation.autoSources) result.auto_sources = webAugmentation.autoSources;
         if (webAugmentation.webSources.length) {
           result.web_sources = webAugmentation.webSources;
           if (webAugmentation.libraryWarnings?.length) result.library_warnings = webAugmentation.libraryWarnings;

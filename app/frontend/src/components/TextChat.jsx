@@ -197,6 +197,8 @@ function TextChat({
   }, []);
   const [showLibrary, setShowLibrary] = useState(false);
   const [libraryIds, setLibraryIds] = useState([]);
+  const [sourceMode, setSourceMode] = useState("automatic");
+  const needsSources = !useWebSearch && sourceMode === "manual" && !libraryIds.length;
   const [retry, setRetry] = useState(null);
   const retryDialog = useRef(null);
   useEffect(() => {
@@ -777,8 +779,13 @@ function TextChat({
   const submit = async repeat => {
     const text = repeat ? repeat.question : input.trim();
     const files = repeat ? [] : attachments;
-    const sources = repeat ? repeat.ids : libraryIds;
+    if (!repeat && needsSources) {
+      setShowLibrary(true);
+      return;
+    }
+    const sources = repeat ? repeat.ids : sourceMode === "manual" ? libraryIds : [];
     const online = !repeat && useWebSearch;
+    const automatic = !repeat && !online && !files.length && sourceMode === "automatic";
     // Append a new exchange without feeding the old answer or later turns
     // back as evidence. Leave the current composer and its files untouched.
     const history = repeat ? messages.slice(0, repeat.index - 1) : messages;
@@ -910,7 +917,7 @@ function TextChat({
     setMessages([...nextMessages, {
       role: "assistant",
       content: "",
-      generationStats: { status: "starting", tokens: 0, tokensPerSecond: 0, seconds: 0, vision: requestHasImage, web: online, library: sources.length > 0 },
+      generationStats: { status: "starting", tokens: 0, tokensPerSecond: 0, seconds: 0, vision: requestHasImage, web: online, library: sources.length > 0, automatic },
     }]);
 
     const controller = new AbortController();
@@ -967,6 +974,7 @@ function TextChat({
         useWeb: online,
         webQuery,
         libraryIds: sources,
+        autoSources: automatic,
         timeFilter: webTimeFilter,
         signal: controller.signal,
       }, (_token, fullText, _reasoningToken, fullReasoning) => {
@@ -1053,11 +1061,12 @@ function TextChat({
         || (exactTokens / Math.max(0.001, exactSeconds));
       const generationStats = {
         status: "complete",
-        general: !online && !sources.length,
+        general: !online && !sources.length && !response.webSources?.length,
+        autoSources: response.autoSources,
         attachment: hasAttachments,
         web: online,
-        library: !!sources.length,
-        selectionCount: new Set(sources).size,
+        library: !!sources.length || response.autoSources?.outcome === "matched",
+        selectionCount: response.autoSources?.count ?? new Set(sources).size,
         tokens: exactTokens,
         tokensPerSecond: exactTokensPerSecond,
         seconds: exactSeconds,
@@ -1154,6 +1163,10 @@ function TextChat({
   ].filter(Boolean);
 
   const activeName = modelName(models.find(model => model.filename === selectedModel) || { filename: selectedModel });
+  const readyLabel = status.ready ? ["AI ready", activeName, status.settings.backendMode].filter(Boolean).join(" · ") : "";
+  const fallbackModel = status.ready && status.settings.modelFallback;
+  const fallbackSettings = status.ready && (status.settings.cpuRetry || status.settings.backendFallbacks?.length > 0);
+  const showReady = !home || fallbackModel || fallbackSettings;
   const mismatch = status.ready && preference && preference.filename !== selectedModel;
   const error = mismatch ? "Choose the active model or reload your selection." : inventoryError || startError;
   const composer = (
@@ -1167,10 +1180,10 @@ function TextChat({
           <span>Unable to start AI. {error}</span>
           {!mismatch && !showFit && <button type="button" className="btn" onClick={inventoryError ? refreshModels : () => ensureReady()}>Retry</button>}
           <button type="button" className="btn" onClick={() => setActiveTab("models")}>Models</button>
-        </> : status.ready ? <>
-          AI ready · {activeName} · {status.settings.backendMode}
-          {status.settings.modelFallback && " (fallback model)"}
-          {(status.settings.cpuRetry || status.settings.backendFallbacks?.length > 0) && " (fallback backend or settings)"}
+        </> : status.ready ? showReady && <>
+          {readyLabel}
+          {fallbackModel && " (fallback model)"}
+          {fallbackSettings && " (fallback backend or settings)"}
         </> : cancelled && !manual ? "Startup cancelled. Your draft is safe." : showFit ? null : manual ? <>
           <span>Load a model before sending.</span>
           <button type="button" className="btn" onClick={() => ensureReady()}>Load</button>
@@ -1217,6 +1230,12 @@ function TextChat({
         )}
         {showLibrary && (
           <LibraryPicker selected={libraryIds} onClose={() => setShowLibrary(false)}
+            mode={useWebSearch ? "off" : sourceMode}
+            onMode={mode => {
+              setSourceMode(mode);
+              setUseWebSearch(false);
+              if (mode !== "manual") setLibraryIds([]);
+            }}
             onQuestion={question => {
               setInput(draft => draft.trim() ? draft + "\n" + question : question);
               textareaRef.current?.focus();
@@ -1256,11 +1275,11 @@ function TextChat({
             >
               <Plus size={20} />
             </button>
-            <button type="button" className={`chat-composer-chip ${libraryIds.length ? "active" : ""}`}
+            <button type="button" className={`chat-composer-chip ${!useWebSearch && sourceMode !== "off" ? "active" : ""}`}
               aria-expanded={showLibrary} disabled={isBusy} onClick={() => setShowLibrary(value => !value)}
               title="Choose offline collections. Library search turns off Web.">
               <Library size={15} />
-              <span>Sources{libraryIds.length ? ` · ${libraryIds.length}` : ""}</span>
+              <span>Sources · {useWebSearch || sourceMode === "off" ? "Off" : sourceMode === "automatic" ? "Auto" : libraryIds.length || "Choose"}</span>
               <ChevronDown size={13} />
             </button>
             <button
@@ -1269,6 +1288,7 @@ function TextChat({
               onClick={() => {
                 setShowLibrary(false);
                 setLibraryIds([]);
+                if (sourceMode === "manual") setSourceMode("off");
                 setUseWebSearch(value => !value);
               }}
               disabled={offline || !status.ready || isBusy}
@@ -1295,6 +1315,7 @@ function TextChat({
 
           <div className="chat-composer-toolbar-right">
             {!dictating && <ChatModelPicker models={models} choice={recommendationChoice}
+              readyLabel={readyLabel}
               advice={{ ...advice, candidate, pending: !status.ready && advice.pending }} preference={preference}
               onAutomatic={() => handleModelChange("automatic")} active={selectedModel} visible={visible} lastUsed={previous?.filename} busy={isBusy}
               onSelect={handleModelChange} onOpen={() => refreshModels().catch(() => {})}
@@ -1425,7 +1446,7 @@ function TextChat({
                         )}
                         {message.role === "assistant" && Array.isArray(message.libraryWarnings) && message.libraryWarnings.length > 0 && (
                           <div role="status" className="library-warning">
-                            <strong>Only some selected sources were available.</strong>
+                            <strong>{message.generationStats?.autoSources ? "Automatic search notes" : "Only some selected sources were available."}</strong>
                             {message.libraryWarnings.map((warning, i) => <div key={i}>{warning}</div>)}
                           </div>
                         )}
@@ -1484,7 +1505,7 @@ function TextChat({
                             )}
                             <div className={`chat-generation-stats ${message.generationStats.status}`}>
                               {message.generationStats.status === "starting" ? (
-                                <><LoaderCircle size={12} className="progress-spinner" /> {message.generationStats.library ? "Searching the library…" : message.generationStats.web ? "Searching the web…" : message.generationStats.vision ? "Reading the image…" : "Thinking…"}</>
+                                <><LoaderCircle size={12} className="progress-spinner" /> {message.generationStats.automatic ? "Checking sources…" : message.generationStats.library ? "Searching the library…" : message.generationStats.web ? "Searching the web…" : message.generationStats.vision ? "Reading the image…" : "Thinking…"}</>
                               ) : message.generationStats.status === "streaming" ? (
                                 <><Zap size={12} aria-hidden="true" /> {message.generationStats.tokensPerSecond.toFixed(1)} tok/s</>
                               ) : (

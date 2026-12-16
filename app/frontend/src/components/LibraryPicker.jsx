@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Library, RefreshCw, X } from "lucide-react";
 
-export default function LibraryPicker({ selected, onChange, onClose, onQuestion, onRetry }) {
+export default function LibraryPicker({ selected, onChange, onClose, onQuestion, onRetry, mode = "manual", onMode }) {
   const [books, setBooks] = useState([]);
   const [warnings, setWarnings] = useState([]);
   const [error, setError] = useState("");
@@ -9,6 +9,7 @@ export default function LibraryPicker({ selected, onChange, onClose, onQuestion,
   const [revision, setRevision] = useState(0);
 
   useEffect(() => {
+    if (mode !== "manual") return;
     const controller = new AbortController();
     setLoading(true);
     setError("");
@@ -26,7 +27,7 @@ export default function LibraryPicker({ selected, onChange, onClose, onQuestion,
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [revision]);
+  }, [revision, mode]);
 
   // Select all must exclude archives that can be browsed but lack a full-text index.
   const available = books.filter(book => book.searchable).map(book => book.id);
@@ -45,11 +46,22 @@ export default function LibraryPicker({ selected, onChange, onClose, onQuestion,
       <div className="library-heading">
         <Library size={16} />
         <strong>Offline library</strong>
-        <button type="button" disabled={loading} onClick={() => setRevision(n => n + 1)} aria-label="Refresh library">
+        {mode === "manual" && <button type="button" disabled={loading} onClick={() => setRevision(n => n + 1)} aria-label="Refresh library">
           <RefreshCw size={15} />
-        </button>
+        </button>}
         <button type="button" aria-label="Close library" onClick={onClose}><X size={17} /></button>
       </div>
+      {onMode && <div className="source-modes" role="group" aria-label="Source selection">
+        {["Automatic", "Manual", "Off"].map(label => {
+          const value = label.toLowerCase();
+          return <button type="button" key={value} aria-pressed={mode === value}
+            onClick={() => onMode(value)}>{label}</button>;
+        })}
+      </div>}
+      {mode === "automatic" && <span>Search relevant collections and offline websites when needed. Personal documents require Manual. Attachments skip automatic search.</span>}
+      {mode === "off" && <span>Chat without searching the offline library.</span>}
+      {mode === "manual" && <>
+      {onMode && !selected.length && <span>Choose at least one source before sending.</span>}
       {loading ? <span role="status">Looking for collections…</span> : error ? <span role="alert">{error}</span> : (
         <>
           {!books.length && !warnings.length && <span>No collections found. Check the drive and refresh.</span>}
@@ -108,6 +120,7 @@ export default function LibraryPicker({ selected, onChange, onClose, onQuestion,
         {onRetry && <button type="button" className="retry-submit" disabled={loading || !!error || !!missing.length || !selected.length}
           onClick={onRetry}>Search and retry</button>}
       </div>
+      </>}
     </section>
   );
 }

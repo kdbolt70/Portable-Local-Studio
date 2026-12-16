@@ -1024,6 +1024,12 @@ body {
   cursor: pointer;
 }
 .library-panel button:disabled { opacity: 0.5; cursor: default; }
+.source-modes { display: flex; flex-wrap: wrap; gap: 4px; }
+.library-panel .source-modes button { padding: 6px 12px; border-radius: 16px; color: inherit; }
+.library-panel .source-modes button[aria-pressed="true"] {
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+}
 .library-panel button:hover:not(:disabled) { text-decoration: underline; }
 .chat-composer-toolbar:has(.chat-search-tools) { flex-wrap: wrap; }
 .chat-composer-toolbar:has(.chat-search-tools) .chat-composer-toolbar-right { margin-left: auto; }

@@ -5,7 +5,7 @@ import { modelName, modelDetails } from "../services/chatModels";
 import ModelDetails from "./ModelDetails";
 import { FitBadge, ModelAdvice } from "./ModelAdvice";
 
-export default function ChatModelPicker({ models, active, lastUsed, busy, onSelect, onOpen, onManage, choice, advice, preference, onAutomatic, visible }) {
+export default function ChatModelPicker({ models, active, readyLabel, lastUsed, busy, onSelect, onOpen, onManage, choice, advice, preference, onAutomatic, visible }) {
   const trigger = useRef(null);
   const dialog = useRef(null);
   const current = models.find(model => model.filename === preference?.filename);
@@ -50,7 +50,7 @@ export default function ChatModelPicker({ models, active, lastUsed, busy, onSele
   return (
     <div className="chat-model-picker">
       <button ref={trigger} type="button" className="chat-model-trigger" disabled={busy}
-        aria-haspopup="dialog" onClick={open} title={active || "Choose a chat model"}>
+        aria-haspopup="dialog" onClick={open} title={readyLabel || "Choose a chat model"}>
         {active && <span className="chat-model-dot" aria-hidden="true" />}
         <span className="chat-model-trigger-label">{preference ? (current ? modelName(current) : preference.name) : "Automatic"}</span>
         <ChevronDown size={15} aria-hidden="true" />
@@ -66,6 +66,7 @@ export default function ChatModelPicker({ models, active, lastUsed, busy, onSele
           <strong>Chat models</strong>
           <button type="button" aria-label="Close model picker" onClick={() => dialog.current.close()}><X size={17} /></button>
         </header>
+        {readyLabel && <div className="chat-model-ready">{readyLabel}</div>}
         {models.length > 0 && <ModelAdvice compact advice={advice} choice={choice} busy={busy} onLoad={select} />}
         <div className="chat-model-choices">
           <div className="chat-choice-row">
