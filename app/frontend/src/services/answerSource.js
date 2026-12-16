@@ -1,3 +1,10 @@
+// Some local models group references. Give each number its own link and
+// let the caller check it against the references for this particular reply.
+export function expandCitations(text) {
+  return text.replace(/\[(\d+(?:\s*,\s*\d+)+)\](?!\()/g,
+    (_, group) => group.split(/\s*,\s*/).map(n => "[" + n + "]").join(""));
+}
+
 // Read the completed turn's metadata. The picker may have changed since
 // this reply, and older chats don't record whether a search was attempted.
 export function answerSource(message) {
@@ -9,7 +16,7 @@ export function answerSource(message) {
     // Count each supplied reference once, ignoring invented citation IDs.
     // A citation indicates a reference, not verification of the claim.
     const valid = new Set(local.map(s => s.index));
-    const cited = new Set([...String(message.content).matchAll(/\[(\d+)\]/g)]
+    const cited = new Set([...expandCitations(String(message.content)).matchAll(/\[(\d+)\]/g)]
       .map(m => Number(m[1])).filter(index => valid.has(index)));
     const count = message.generationStats?.selectionCount;
     const scope = count && (count + (message.libraryWarnings?.length ? " selected" : " searched"));

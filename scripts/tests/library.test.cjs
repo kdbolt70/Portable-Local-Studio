@@ -43,13 +43,15 @@ test("health tests each indexed site, excludes browse-only sites and distinguish
 });
 
 test("answer labels count distinct valid citations and keep unknown history, Web and general chat separate", async () => {
-  const { answerSource, retryQuestion } = await import("../../app/frontend/src/services/answerSource.js");
+  const { answerSource, expandCitations, retryQuestion } = await import("../../app/frontend/src/services/answerSource.js");
   const answer = (stats,extra={}) => answerSource({role:"assistant",generationStats:{status:"complete",...stats},...extra});
   assert.match(answer({}).label,/No sources recorded/);
   assert.equal(answer({general:true}).retry,true);
   assert.match(answer({web:true}).label,/No web sources/);
   assert.equal(answer({status:"streaming"}),null);
   const data = {content:"One [1] again [1] and [9]",webSources:[{provider:"kiwix",index:1},{provider:"soma",index:2}]};
+  assert.equal(expandCitations("See [1, 2] and [1,2](url)"),"See [1][2] and [1,2](url)");
+  assert.match(answer({}, {...data,content:"One [1, 2, 9] again [2]"}).label,/2 cited/);
   assert.match(answer({selectionCount:3},data).label,/3 searched · 2 supplied · 1 cited/);
   assert.match(answer({selectionCount:3},{...data,libraryWarnings:["failed"]}).label,/3 selected/);
   assert.equal(retryQuestion({role:"user",content:"Question?\n[Attached File: private] hidden"}),"Question?");
@@ -248,3 +250,49 @@ for (const [question, title, viaTitle] of [
     assert.equal(result.sources[0].url, "http://127.0.0.1:15421/content/wikipedia_en/" + path);
   });
 }
+
+test("named guide questions prioritize the exact device and exclude reader comments", async t => {
+  const { libraryChat } = require("../search/library");
+  t.mock.method(global, "fetch", async url => {
+    if (url.pathname.startsWith("/catalog/")) return new Response(feed);
+    if (url.pathname === "/search") {
+      assert.deepEqual(url.searchParams.getAll("books.name"), ["wiki"]);
+      return new Response(url.searchParams.get("pattern") === "phone 7 screen"
+        ? item("/content/wiki/right", "Phone 7 Screen") : item("/content/wiki/wrong","Phone 17 Screen"));
+    }
+    return new Response('<main><div data-guide-introduction><p>This is the author introduction to a replacement display.</p></div>' +
+      '<li id="s30"><div id="comments-step-30"><p>Reader comments on phone 7 screen replacement tools and parts.</p></div></li>' +
+      '<li id="s31"><p>The screen includes all the parts for the front panel.</p></li></main>');
+  });
+  const messages = [{role:"system", content:"Initial"}, {role:"user", content:"Phone 7 Screen: which parts?"}];
+  const result = await libraryChat(messages, ["wiki"], x=>x);
+  assert.equal(result.webSources[0].title, "Phone 7 Screen \u2014 wiki");
+  assert.match(result.libraryContext, /front panel/);
+  assert.doesNotMatch(result.libraryContext, /Reader comments/);
+  assert.match(result.messages[0].content, /^Initial.*Cite each claim/s);
+  assert.ok(result.messages[1].content.includes(result.libraryContext));
+  assert.equal(messages[1].content,"Phone 7 Screen: which parts?");
+});
+
+test("a follow-up can recover the original article without carrying assistant claims", async t => {
+  const { libraryChat } = require("../search/library");
+  const patterns = [];
+  t.mock.method(global, "fetch", async url => {
+    if (url.pathname.startsWith("/catalog/")) return new Response(feed);
+    if (url.pathname === "/search") {
+      const pattern = url.searchParams.get("pattern");
+      patterns.push(pattern);
+      return new Response(pattern === "example mission" ? item("/content/wiki/mission","Example Mission") : "");
+    }
+    return new Response("<p>Commander Doe led this example mission from the launch until landing.</p>");
+  });
+  const messages = [
+    {role:"user",content:"What was Example Mission?"},
+    {role:"assistant",content:"unsupported"},
+    {role:"user",content:"Who commanded it?"},
+  ];
+  const result = await libraryChat(messages, ["wiki"], x=>x);
+  assert.ok(patterns.includes("example mission"));
+  assert.ok(patterns.every(q=>!q.includes("unsupported")));
+  assert.match(result.libraryContext,/Commander Doe/);
+});

@@ -22,7 +22,7 @@ import ChatModelPicker from "./ChatModelPicker";
 import { modelName, historyForModel, switchWarnings, loadSelection } from "../services/chatModels";
 import LibraryPicker from "./LibraryPicker";
 import LibraryStatus from "./LibraryStatus";
-import { answerSource, retryQuestion } from "../services/answerSource";
+import { answerSource, expandCitations, retryQuestion } from "../services/answerSource";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import "katex/dist/katex.min.css";
 
@@ -1548,7 +1548,8 @@ function renderInline(text, sources) {
       }
     }
     if (!sources?.length) return part;
-    return part.split(/(\[\d+\])/g).map((token, i) => {
+    const inline = sources.some(s => ["kiwix", "soma", "personal"].includes(s.provider)) ? expandCitations(part) : part;
+    return inline.split(/(\[\d+\])/g).map((token, i) => {
       const source = i % 2 && sources.find(s => s.index === Number(token.slice(1, -1)));
       if (!source || !["kiwix", "soma", "personal"].includes(source.provider)) return token;
       return <a key={i} className="markdown-link" href={source.url} title={source.title}

@@ -178,6 +178,43 @@ async function lookupDocuments(query, ids, warnings) {
   return [...grouped.values()];
 }
 
+// SOMA may locate a chapter or form rather than the relevant lines within it.
+// Prefer a compact window with more of the question's distinctive words.
+// Preserve the semantic hit on ties or when the question has no lexical match.
+function evidenceLine(lines, hit, query) {
+  const words = text => (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [])
+    .filter(word => word.length >= 4 && !/^(what|which|when|where|should|does|will|with|that|from|have|about|this|your|would|could|their|there)$/.test(word))
+    .map(word => word.replace(/ies$/, "y").replace(/s$/, ""));
+  const counts = new Map(words(query).map(word => [word, 0]));
+  if (!counts.size) return hit;
+  const matches = lines.map(line => {
+    const found = new Set(words(line).filter(word => counts.has(word)));
+    for (const word of found) counts.set(word, counts.get(word) + 1);
+    return found;
+  });
+  const score = i => {
+    const seen = new Set();
+    let total = 0;
+    for (let j = Math.max(0,i-4); j <= Math.min(lines.length-1,i+7); j++) {
+      for (const word of matches[j]) {
+        if (!seen.has(word)) total += 1 / counts.get(word) ** 2;
+        seen.add(word);
+      }
+    }
+    // Prefer to center the excerpt on the most distinctive term when
+    // several adjacent windows cover the same words.
+    for (const word of matches[i]) total += 0.1 / counts.get(word) ** 2;
+    return total;
+  };
+  let best = hit, high = score(hit);
+  for (let i = 0; i < lines.length; i++) {
+    if (!matches[i].size) continue;
+    const value = score(i);
+    if (value > high + 0.01) { high = value; best = i; }
+  }
+  return best;
+}
+
 async function searchCollections(query, ids, warnings) {
   const { entries } = await collections(ids);
   const passages = [];
@@ -208,15 +245,22 @@ async function searchCollections(query, ids, warnings) {
       }
       // A line is a location in extracted text, never a PDF page number.
       const lines = hit.body.split("\n");
-      const line = hit.line - 1;
-      if (!Number.isInteger(line) || line < 0 || line >= lines.length) continue;
-      const before = lines.slice(Math.max(0, line - 6), line).join("\n").slice(-350);
-      const after = lines.slice(line, line + 15).join("\n").slice(0, 900);
+      const location = hit.line - 1;
+      if (!Number.isInteger(location) || location < 0 || location >= lines.length) continue;
+      const line = evidenceLine(lines, location, query);
+      // Keep the original semantic context when a distant keyword match
+      // adds evidence. An ellipsis distinguishes non-contiguous excerpts.
+      const nearby = Math.abs(line - location) < 5;
+      const before = lines.slice(Math.max(0, location - 6), location).join("\n").slice(-350);
+      const after = lines.slice(location, location + 19).join("\n").slice(0, 1100);
+      const extra = nearby ? "" : (lines.slice(Math.max(0, line - 4), line).join("\n").slice(-250) +
+        "\n" + lines.slice(line, line + 8).join("\n").slice(0, 450)).trim();
+      const primary = (before + "\n" + after).trim();
       passages.push({
         heading: "Collection: " + manifest.name + "\nDocument: " + file.title + "\nPublisher: " + file.publisher,
         source: { provider: "soma", library: "soma:" + id, url: file.url,
           title: file.title + " — " + file.publisher + " · " + manifest.name },
-        excerpt: (before + "\n" + after).trim(),
+        excerpt: extra && !primary.includes(extra) ? primary + "\n...\n" + extra : primary,
       });
     }
   }

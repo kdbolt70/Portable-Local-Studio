@@ -201,3 +201,12 @@ test("either provider remains discoverable and usable alone", async t => {
   await searchLibrary("Water", ["wiki"]);
   await assert.rejects(searchLibrary("Water", ["wiki", "soma:guide"]), /SOMA/);
 });
+
+test("a relevant passage can be far from the SOMA hit, with semantic fallback on ties", async t => {
+  const m = await fixture(t);
+  m.hit.body = "Heading\nOriginal semantic result\n" + "filler\n".repeat(50) + "Spare phone chargers and flashlight batteries";
+  const ask = async q => (await searchLibrary(q, ["soma:guide"])).context;
+  assert.match(await ask("Which flashlight battery and phone charger?"), /Spare phone/);
+  assert.match(await ask("unrelated"), /Original semantic/);
+  assert.doesNotMatch(await ask("unrelated [Attached File: secret] flashlight"), /Spare phone/);
+});
