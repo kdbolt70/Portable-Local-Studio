@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Library, RefreshCw, X } from "lucide-react";
 
-export default function LibraryPicker({ selected, onChange, onClose, onQuestion }) {
+export default function LibraryPicker({ selected, onChange, onClose, onQuestion, onRetry }) {
   const [books, setBooks] = useState([]);
   const [warnings, setWarnings] = useState([]);
   const [error, setError] = useState("");
@@ -79,8 +79,8 @@ export default function LibraryPicker({ selected, onChange, onClose, onQuestion 
                     {book.files && <details>
                       <summary>{book.indexed ?? book.files.filter(f => f.role === "documents").length} searchable PDFs · {book.region} · {book.language.toUpperCase()} · Explore</summary>
                       <p>{book.description}</p>
-                      {book.searchable && <strong>Try a question</strong>}
-                      {book.searchable && book.questions.map(question => (
+                      {book.searchable && onQuestion && <strong>Try a question</strong>}
+                      {book.searchable && onQuestion && book.questions.map(question => (
                         <button type="button" key={question} onClick={() => {
                           if (!selected.includes(book.id)) onChange([...selected, book.id]);
                           onQuestion(question);
@@ -105,6 +105,8 @@ export default function LibraryPicker({ selected, onChange, onClose, onQuestion 
         {websites.length > 0 && <a href="http://127.0.0.1:15421/" target="_blank" rel="noreferrer">Browse websites ↗</a>}
         <button type="button" disabled={loading || !!error || !available.length} onClick={() => onChange(available)}>Select all</button>
         <button type="button" disabled={!selected.length} onClick={() => onChange([])}>Clear</button>
+        {onRetry && <button type="button" className="retry-submit" disabled={loading || !!error || !!missing.length || !selected.length}
+          onClick={onRetry}>Search and retry</button>}
       </div>
     </section>
   );

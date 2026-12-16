@@ -2,10 +2,10 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
 
-async function soma(command, args = [], options = {}) {
+async function soma(command, args = [], options = {}, timeout) {
   try {
     const response = await fetch("http://127.0.0.1:15422/api/run", {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(["project.list", "status"].includes(command) ? 5000 : 90000),
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(timeout ?? (["project.list", "status"].includes(command) ? 5000 : 90000)),
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ command, args, options }),
     });
@@ -99,12 +99,12 @@ async function collections(ids) {
   return { entries, warnings };
 }
 
-async function listCollections() {
+async function listCollections(refresh = true) {
   const { entries, warnings } = await collections();
   const libraries = [];
   for (const { root, manifest: m, files, stats } of entries) {
     try {
-      for (const file of files.values()) await checkPreview(root, file, true);
+      for (const file of files.values()) await checkPreview(root, file, refresh);
       const hasCounts = Number.isInteger(stats?.lexical);
       if (hasCounts && (stats.lexical !== m.documents.length || stats.pending || stats.failed)) {
         warnings.push(m.name + " - " + stats.lexical + " of " + m.documents.length +
@@ -223,4 +223,15 @@ async function searchCollections(query, ids, warnings) {
   return passages;
 }
 
-module.exports = { listCollections, searchCollections, lookupDocuments, openPdf };
+async function collectionHealth() {
+  const { libraries, warnings } = await listCollections(false);
+  const ids = libraries.filter(b => b.searchable).map(b => b.id.slice(5));
+  if (ids.length) {
+    const result = await soma("search.lexical", ["water"], {project: ids, limit: 1, format: "json"}, 6000);
+    if (!Array.isArray(result.results)) throw new Error("Invalid document search response.");
+  }
+  return { state: !libraries.length ? "unavailable" : warnings.length || libraries.some(b => b.indexed == null) ? "limited" : "ready",
+    count: libraries.length, indexed: libraries.reduce((n,b) => n + (b.indexed || 0), 0), warnings };
+}
+
+module.exports = { listCollections, searchCollections, lookupDocuments, openPdf, collectionHealth };

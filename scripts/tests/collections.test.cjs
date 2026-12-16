@@ -52,6 +52,16 @@ async function fixture(t) {
   return mock;
 }
 
+test("health checks approved collections with a scoped lexical query only", async t => {
+  const m = await fixture(t);
+  m.projects[0].stats = { lexical:1, pending:0, failed:0 };
+  const { collectionHealth } = require("../search/collections.js");
+  assert.deepEqual(await collectionHealth(), {state:"ready",count:1,indexed:1,warnings:[]});
+  assert.deepEqual(m.calls.map(c => [c.command,c.options.project]), [["search.lexical",["guide"]]]);
+  m.projects[0].stats.pending = 1;
+  assert.equal((await collectionHealth()).state, "limited");
+});
+
 test("selected projects and websites share one citation sequence and only approved PDFs open", async t => {
   const m = await fixture(t);
   const result = await searchLibrary("Water [Attached File: private]", ["wiki", "soma:guide", "soma:guide"]);

@@ -1,3 +1,4 @@
+import LibraryStatus from "./LibraryStatus";
 import { features } from "../features";
 import React, { memo, useState, useRef, useEffect, useCallback } from "react";
 import { Sun, Moon, Palette, Check, PanelLeft, Power, Loader2 } from "lucide-react";
@@ -10,6 +11,7 @@ const cleanModelName = (name) => String(name || "").split(/[\\/]/).pop().replace
 const RUNTIME_LABELS = { image: "Image", text: "Chat" };
 
 function TopStatusBar({
+  openLibrary,
   showModel,
   theme,
   setTheme,
@@ -118,6 +120,7 @@ function TopStatusBar({
       </div>
 
       <div className="telemetry-group" style={{ position: "relative" }}>
+        <LibraryStatus openLibrary={openLibrary} />
         <button
           type="button"
           className="theme-toggle-btn"

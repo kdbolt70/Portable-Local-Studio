@@ -25,6 +25,34 @@ const assets = [
   "whisper/af5377/whisperfile", "whisper-base-model/60ed5b/ggml-base.bin",
 ];
 
+// SOMA's display snippet can be a single heading. Rank the indexed chunks
+// within an already authorized vector hit and include adjacent instructions.
+function expandedPassage(db, doc, query) {
+  const words = query.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+  const terms = [...new Set(words.filter(w => w.length >= 3 &&
+    !/^(the|for|and|how|what|when|where|why|can|does|tell|with|this|that|from|best|please|about|are|you|should)$/.test(w)))].slice(0, 12);
+  if (terms.length < 2) return;
+  const chunks = db.prepare("SELECT c.content_hash,c.char_start_offset,c.char_end_offset,c.body " +
+    "FROM documents d JOIN chunks c USING(content_hash) WHERE d.project_name='ai' AND d.path=? AND d.source_hash=?");
+  let best, high = 0;
+  for (const row of chunks.iterate(doc.id + "." + doc.ext, doc.hash)) {
+    const text = row.body.toLowerCase().replace(/\s+/g, " ");
+    const counts = terms.map(w => text.split(w).length - 1);
+    const coverage = counts.filter(Boolean).length;
+    // A recurring publication header alone is weak evidence. Keep SOMA's
+    // semantic snippet when there isn't a close lexical match.
+    if (coverage < Math.ceil(terms.length * 0.8)) continue;
+    const pairs = terms.slice(1).filter((w,i) => text.includes(terms[i] + " " + w)).length;
+    const score = coverage * 4 + pairs * 5 + counts.reduce((sum,n) => sum + Math.log2(1 + n), 0);
+    if (score > high) { best = row; high = score; }
+  }
+  if (!best) return;
+  const start = Math.max(0, best.char_start_offset - 1500);
+  const length = Math.min(6200, best.char_end_offset - start + 1800);
+  return db.prepare("SELECT substr(body,?,?) AS passage FROM contents WHERE content_hash=?")
+    .get(start + 1, length, best.content_hash)?.passage?.trim();
+}
+
 function personalSoma(root, work) {
   const runtime = path.join(root, "SOMA");
   const data = path.join(runtime, "soma-data");
@@ -103,7 +131,13 @@ function personalSoma(root, work) {
       "--limit", String(limit), "--format", "json", "--", query);
     return JSON.parse(json).results || [];
   }
-  return { scan, states, search, clearCache, extract: () => prepare("extract"),
+  function passage(doc, query) {
+    const { DatabaseSync } = require("node:sqlite");
+    const db = new DatabaseSync(database, { readOnly: true });
+    try { return expandedPassage(db, doc, query); }
+    finally { db.close(); }
+  }
+  return { scan, states, search, passage, clearCache, extract: () => prepare("extract"),
     embed: () => prepare("embed", "-p", "ai"), clean: () => run("system", "clean") };
 }
-module.exports = { personalSoma };
+module.exports = { personalSoma, expandedPassage };

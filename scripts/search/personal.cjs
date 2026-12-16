@@ -317,6 +317,9 @@ function createPersonal(root, makeSoma = personalSoma) {
     const candidates = hits.filter(h => allowed.has(h.virtualPath) && current.has(h.virtualPath) && h.snippet)
       .slice(0, limit);
     const indexed = soma.states(candidates.map(h => current.get(h.virtualPath)));
+    // Share a character budget across PDF matches. Once spent, subsequent
+    // hits still contribute their original snippets and citations.
+    let expansionBudget = 9000;
     const results = [];
     const seen = new Set();
     for (const hit of candidates) {
@@ -325,7 +328,15 @@ function createPersonal(root, makeSoma = personalSoma) {
       seen.add(doc.id);
       const source = { provider: "personal", library: ids.find(id => id === all || doc.groups.includes(id)),
         title: doc.filename, url: doc.url };
-      const excerpt = hit.snippet;
+      let excerpt = hit.snippet;
+      if (ai && doc.ext === "pdf" && expansionBudget >= 2000) {
+        const passage = soma.passage?.(doc, query);
+        if (passage) {
+          const offset = Math.max(0, Math.floor((passage.length - expansionBudget) / 2));
+          excerpt = passage.slice(offset, offset + expansionBudget);
+          expansionBudget -= excerpt.length;
+        }
+      }
       results.push(ai ? { source, heading: "Personal document: " + doc.filename, excerpt } :
         { ...source, excerpt, passages: [{ excerpt, line: hit.line }] });
       if (results.length === limit) break;
@@ -365,7 +376,26 @@ function createPersonal(root, makeSoma = personalSoma) {
       if (!res.headersSent) return json(res,400,{ error: formatError(error) });
     }
   }
-  return { list, change, upload, lookup, handle, drain };
+  // A status poll must not initialize a workspace or start queued imports.
+  async function health() {
+    await fs.access(path.join(root, "Models"));
+    try { await fs.access(catalog); }
+    catch (error) {
+      if (error.code === "ENOENT") return { state: "empty", eligible: 0 };
+      throw error;
+    }
+    const { DatabaseSync } = require("node:sqlite");
+    const db = new DatabaseSync(catalog, { readOnly: true });
+    try {
+      const { eligible, pending, failed } = db.prepare(`SELECT
+        count(*) FILTER (WHERE status='ai' AND policy='ai') eligible,
+        count(*) FILTER (WHERE status IN ('queued','deleting')) pending,
+        count(*) FILTER (WHERE status IN ('failed','partial','deleteFailed')) failed FROM files`).get();
+      if (eligible) await fs.access(path.join(work, ".soma", "local.sqlite"));
+      return { state: failed || pending || workerError ? "limited" : eligible ? "ready" : "empty", eligible, pending, failed };
+    } finally { db.close(); }
+  }
+  return { list, change, upload, lookup, handle, drain, health };
 }
 
 const personal = createPersonal(path.resolve(process.env.PEPPER_ROOT || path.join(__dirname,"../../..")));

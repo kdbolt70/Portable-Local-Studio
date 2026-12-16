@@ -18,6 +18,8 @@ import katex from "katex";
 import ChatModelPicker from "./ChatModelPicker";
 import { modelName, historyForModel, switchWarnings, loadSelection } from "../services/chatModels";
 import LibraryPicker from "./LibraryPicker";
+import LibraryStatus from "./LibraryStatus";
+import { answerSource, retryQuestion } from "../services/answerSource";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import "katex/dist/katex.min.css";
 
@@ -167,8 +169,29 @@ function TextChat({
   const [dictating, setDictating] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
   const [useWebSearch, setUseWebSearch] = useState(false);
+  const [offline, setOffline] = useState(() => navigator.onLine === false);
+  const evidence = useRef(new WeakMap());
+  useEffect(() => {
+    const sync = () => {
+      setOffline(navigator.onLine === false);
+      if (navigator.onLine === false) setUseWebSearch(false);
+    };
+    window.addEventListener("online", sync);
+    window.addEventListener("offline", sync);
+    sync();
+    return () => {
+      window.removeEventListener("online", sync);
+      window.removeEventListener("offline", sync);
+    };
+  }, []);
   const [showLibrary, setShowLibrary] = useState(false);
   const [libraryIds, setLibraryIds] = useState([]);
+  const [retry, setRetry] = useState(null);
+  const retryDialog = useRef(null);
+  useEffect(() => {
+    if (retry && !retryDialog.current.open) retryDialog.current.showModal();
+  }, [retry]);
+  useEffect(() => { setRetry(null); }, [activeConversationId, home, visible, newChat]);
   const [webTimeFilter, setWebTimeFilter] = useState("any");
   const [loadingModel, setLoadingModel] = useState(null);
   const [tokenUsage, setTokenUsage] = useState({
@@ -622,19 +645,26 @@ function TextChat({
     setActiveTab("chat");
   };
 
-  const sendMessage = async () => {
-    const text = input.trim();
-    const hasAttachments = attachments.length > 0;
+  const sendMessage = async (repeat = null) => {
+    const text = repeat ? repeat.question : input.trim();
+    const files = repeat ? [] : attachments;
+    const sources = repeat ? repeat.ids : libraryIds;
+    const online = !repeat && useWebSearch;
+    // Append a new exchange without feeding the old answer or later turns
+    // back as evidence. Leave the current composer and its files untouched.
+    const history = repeat ? messages.slice(0, repeat.index - 1) : messages;
+    if (repeat && (!sources.length || messages[repeat.index] !== repeat.answer)) return;
+    const hasAttachments = files.length > 0;
     if (!historySession || dictating || (!text && !hasAttachments) || isBusy || switching.current || !status.ready) return;
     if (!home && isRemoved(activeConversationId)) return;
-    if (!supportsVision && attachments.some(a => a.type === "image")) {
+    if (!supportsVision && files.some(a => a.type === "image")) {
       showAlert({ title: "Image attached", message: "Choose a model with Images or remove the image before sending." });
       return;
     }
     // Only the editable draft seeds a one-shot query. Do this before adding
     // attachments, creating the chat or clearing the draft so Cancel is safe.
     let webQuery;
-    if (useWebSearch) {
+    if (online) {
       let query = text.slice(0, 300);
       const confirmed = await showConfirm({
         title: "Search the web?",
@@ -649,6 +679,11 @@ function TextChat({
         confirmLabel: "Search online",
       });
       if (!confirmed) return;
+      if (navigator.onLine === false) {
+        setUseWebSearch(false);
+        await showAlert({ title: "Offline", message: "No search sent. Your draft is still here." });
+        return;
+      }
       webQuery = query.trim();
       if (!webQuery) {
         await showAlert({ title: "No search sent", message: "Enter search text or turn off Web to chat locally." });
@@ -657,6 +692,7 @@ function TextChat({
       setUseWebSearch(false);
     }
     setShowLibrary(false);
+    if (repeat) setRetry(null);
 
     let convId = home ? null : activeConversationId;
     let isNew = false;
@@ -668,12 +704,12 @@ function TextChat({
 
     // Delimited context blocks for document attachments
     let documentContext = "";
-    attachments.filter(att => att.type === "document").forEach((att) => {
+    files.filter(att => att.type === "document").forEach((att) => {
       documentContext += `\n[Attached File: ${att.name}]\n${att.content}\n`;
     });
 
-    const imageAttachments = attachments.filter(att => att.type === "image");
-    const conversationHasImage = supportsVision && messages.some(messageContainsImage);
+    const imageAttachments = files.filter(att => att.type === "image");
+    const conversationHasImage = supportsVision && history.some(messageContainsImage);
     const requestHasImage = imageAttachments.length > 0 || conversationHasImage;
     const visionInstruction = requestHasImage
       ? "For images in this conversation: answer in natural language, describe the actual image content, and read visible text carefully when relevant. If the user asks a follow-up like \"what is this\" or \"explain\", treat it as referring to the most recent image unless they say otherwise. Do not output raw JSON, arrays, bounding boxes, OCR layout objects, UI class names, or detection labels unless the user explicitly asks for that format."
@@ -723,11 +759,11 @@ function TextChat({
     }
 
     const nextMessages = [...messages, { role: "user", content: userMessageContent }];
-    const requestConversationMessages = [...historyForModel(messages, supportsVision), { role: "user", content: requestUserMessageContent }];
+    const requestConversationMessages = [...historyForModel(history, supportsVision), { role: "user", content: requestUserMessageContent }];
     followGenerationRef.current = true;
     setMessages(nextMessages);
     if (home) setAttachments([]);
-    setInput("");
+    if (!repeat) setInput("");
     setIsBusy(true);
 
     generating.current = convId;
@@ -740,7 +776,7 @@ function TextChat({
     setMessages([...nextMessages, {
       role: "assistant",
       content: "",
-      generationStats: { status: "starting", tokens: 0, tokensPerSecond: 0, seconds: 0, vision: requestHasImage, web: useWebSearch, library: libraryIds.length > 0 },
+      generationStats: { status: "starting", tokens: 0, tokensPerSecond: 0, seconds: 0, vision: requestHasImage, web: online, library: sources.length > 0 },
     }]);
 
     const controller = new AbortController();
@@ -793,9 +829,9 @@ function TextChat({
         repeatPenalty: textSettings?.repeatPenalty,
         seed: textSettings?.seed,
         enableThinking: thinkingEnabled,
-        useWeb: useWebSearch,
+        useWeb: online,
         webQuery,
-        libraryIds,
+        libraryIds: sources,
         timeFilter: webTimeFilter,
         signal: controller.signal,
       }, (_token, fullText, _reasoningToken, fullReasoning) => {
@@ -882,6 +918,11 @@ function TextChat({
         || (exactTokens / Math.max(0.001, exactSeconds));
       const generationStats = {
         status: "complete",
+        general: !online && !sources.length,
+        attachment: hasAttachments,
+        web: online,
+        library: !!sources.length,
+        selectionCount: new Set(sources).size,
         tokens: exactTokens,
         tokensPerSecond: exactTokensPerSecond,
         seconds: exactSeconds,
@@ -890,6 +931,10 @@ function TextChat({
       };
       
       const processed = processMessageContent(response.content || rawAssistantText || assistantText, response.reasoningContent || assistantReasoning);
+      // Keep retrieval details out of saved history and subsequent prompts.
+      if (response.libraryContext && response.webSources) {
+        evidence.current.set(response.webSources, response.libraryContext);
+      }
       const finalMessages = [...nextMessages, {
         role: "assistant",
         content: processed.content,
@@ -920,7 +965,7 @@ function TextChat({
       );
       
       // Clean up attached files on success
-      setAttachments([]);
+      if (!repeat) setAttachments([]);
     } catch (err) {
       if (err.name === "AbortError") {
         // Use the latest streamed text even if its animation frame hasn't run.
@@ -1076,12 +1121,12 @@ function TextChat({
                 setLibraryIds([]);
                 setUseWebSearch(value => !value);
               }}
-              disabled={!status.ready || isBusy}
+              disabled={offline || !status.ready || isBusy}
               aria-pressed={useWebSearch}
-              title={useWebSearch ? "Disable web search" : "Enable online search and clear library selection"}
+              title={offline ? "Web search unavailable while offline" : useWebSearch ? "Disable web search" : "Enable online search and clear library selection"}
             >
               <Globe2 size={15} />
-              <span>Web</span>
+              <span>{offline ? "Web offline" : "Web"}</span>
             </button>
             {status.ready && supportsThinking && (
               <button
@@ -1115,7 +1160,7 @@ function TextChat({
               <button
                 type="button"
                 className="chat-composer-send-btn"
-                onClick={sendMessage}
+                onClick={() => sendMessage()}
                 disabled={!historySession || dictating || (!input.trim() && attachments.length === 0) || !status.ready}
                 aria-label="Send message"
                 title="Send message"
@@ -1131,11 +1176,23 @@ function TextChat({
 
   return (
     <div className="text-chat-layout">
+      {retry && <dialog ref={retryDialog} className="library-dialog retry-dialog" aria-label="Search Library and retry"
+        onCancel={() => setRetry(null)}>
+        <strong>Search Library and retry</strong>
+        <p className="retry-question">{retry.question}</p>
+        <p>Choose sources for this retry only. The original answer stays in the chat. Attachments from the question are excluded.</p>
+        <LibraryPicker selected={retry.ids} onChange={ids => setRetry({ ...retry, ids })}
+          onClose={() => setRetry(null)}
+          onRetry={status.ready && !isBusy && historySession ? () => sendMessage(retry) : undefined} />
+        {!status.ready && <p role="status">Load a model to retry.</p>}
+      </dialog>}
       <section className="text-chat-main" aria-label={home ? "Home" : "Chat"}>
         {home ? (
           <Launcher composer={loadingModel ? (
             <div className="chat-loading" role="status">
-              Loading {loadingModel}
+              <LoaderCircle className="progress-spinner" size={24} aria-hidden="true" />
+              <strong>Loading model</strong>
+              <p className="chat-loading-name">{modelName(models.find(model => model.filename === loadingModel) || { filename: loadingModel })}</p>
               <button type="button" className="btn" disabled={unloadPending} onClick={handleCancelLlmLoad}>
                 {unloadPending ? "Unload queued" : "Unload when ready"}
               </button>
@@ -1191,6 +1248,7 @@ function TextChat({
                   <PanelLeft size={18} />
                 </button>
               )}
+              {visible && <LibraryStatus openLibrary={openLibrary} />}
               <div
                 className="chat-context"
                 title={`Context used: ${contextUsed} / ${contextMax} tokens`}
@@ -1218,6 +1276,8 @@ function TextChat({
             >
               <div className="chat-thread">
                 {messages.map((message, index) => {
+                  const origin = answerSource(message);
+                  const question = origin?.retry && retryQuestion(messages[index - 1]);
                   const processed = processMessageContent(
                     Array.isArray(message.content) ? "" : (message.content || ""),
                     message.reasoning || ""
@@ -1278,9 +1338,22 @@ function TextChat({
                                 [{source.index || sourceIndex + 1}] {source.title || source.url}
                               </a>
                             ))}
+                            {evidence.current.has(message.webSources) && (
+                              <details className="chat-evidence">
+                                <summary>Passages sent to the model</summary>
+                                <div>{evidence.current.get(message.webSources)}</div>
+                              </details>
+                            )}
                           </div>
                         )}
 
+                        {origin && <div className="answer-source">
+                          <span>{origin.label}</span>
+                          {question && <button type="button" disabled={isBusy || dictating || !historySession}
+                            onClick={() => setRetry({ question, index, answer: message, ids: [...libraryIds] })}>
+                            <Library size={14} />Search Library and retry
+                          </button>}
+                        </div>}
                         {message.role === "assistant" && message.generationStats && !message.error && (
                           <>
                             {message.generationStats.truncated && (

@@ -1,6 +1,6 @@
 const { decodeHtml } = require("./content");
 const { personal } = require("./personal.cjs");
-const { listCollections, searchCollections, lookupDocuments } = require("./collections");
+const { listCollections, searchCollections, lookupDocuments, collectionHealth } = require("./collections");
 
 // Kiwix is a separate, local-only source. Never pass its links to the web fetcher.
 const origin = "http://127.0.0.1:15421";
@@ -182,6 +182,18 @@ async function libraryCatalog(provider) {
   return { libraries, warnings };
 }
 
+// Resolve short follow-ups locally. Never fold attachments, assistant answers
+// or prior retrieved evidence into the search terms.
+function libraryQuestion(messages, text) {
+  const question = message => text(message.content).split("[Attached File:")[0].trim();
+  const current = question(messages.at(-1));
+  if (!current || current.length > 120 ||
+      !/\b(it|its|that|those|them|this|these|they|there)\b|^(and |what about |how about |continue\b|what next\b)/i.test(current)) return current;
+  const previous = messages.slice(0, -1).findLast(m => m.role === "user");
+  const topic = previous && question(previous);
+  return topic ? current + " " + topic.slice(0, 300) : current;
+}
+
 async function searchLibrary(query, ids) {
   if (!Array.isArray(ids) || !ids.length) throw new Error("Select at least one library.");
   if (ids.some(id => typeof id !== "string")) throw new Error("Invalid library selection.");
@@ -248,4 +260,34 @@ async function lookupSources(query, ids, start = 0) {
   return { sources, warnings, ...(page.next ? { next: page.next } : {}) };
 }
 
-module.exports = { listLibraries, libraryCatalog, searchLibrary, lookupSources };
+async function websiteHealth() {
+  const books = await listLibraries();
+  const indexed = books.filter(b => b.searchable);
+  // A stale archive handle can still serve the catalog. Exercise each index
+  // with a fixed local term, never the user's text.
+  const checks = await Promise.allSettled(indexed.map(async book => {
+    const params = new URLSearchParams({ format: "xml", pageLength: "1", pattern: "water", "books.name": book.id });
+    const rss = await readLocal("/search?" + params);
+    if (!/<rss\b/i.test(rss)) throw Error("Invalid search response.");
+  }));
+  const failed = indexed.filter((_,i) => checks[i].status === "rejected").map(b => b.title);
+  return { state: !books.length ? "unavailable" : failed.length ? "limited" : "ready",
+    indexed: indexed.length - failed.length, browse: books.length - indexed.length, failed };
+}
+
+let checking;
+function libraryHealth() {
+  // Share concurrent probes across tabs. Clear the promise when they settle
+  // so a manual refresh after reconnecting a drive always checks again.
+  if (!checking) checking = Promise.allSettled([websiteHealth(), collectionHealth(), personal.health()])
+    .then(results => {
+      const [sites, collections, documents] = results.map(r => r.status === "fulfilled" ? r.value : { state: "unavailable" });
+      const states = [sites, collections, documents].map(p => p.state);
+      const state = !states.some(s => s === "ready" || s === "limited") ? "unavailable" :
+        states.some(s => s === "limited" || s === "unavailable") ? "limited" : "ready";
+      return { state, sites, collections, documents, checkedAt: Date.now() };
+    }).finally(() => { checking = null; });
+  return checking;
+}
+
+module.exports = { listLibraries, libraryCatalog, searchLibrary, lookupSources, libraryQuestion, libraryHealth };

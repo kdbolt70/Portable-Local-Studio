@@ -7,6 +7,33 @@ const { Readable } = require("node:stream");
 const { createHash } = require("node:crypto");
 const { createPersonal } = require("../search/personal.cjs");
 
+test("an AI manual's matching instructions span chunks even if its vector snippet is an erase heading", t => {
+  const { DatabaseSync } = require("node:sqlite");
+  const { expandedPassage } = require("../search/personal-soma.cjs");
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE documents(project_name,path,source_hash,content_hash);
+    CREATE TABLE contents(content_hash,body);
+    CREATE TABLE chunks(content_hash,char_start_offset,char_end_offset,body);
+    INSERT INTO documents VALUES('ai','manual.pdf','verified','manual'),('search','other.pdf','verified','other');`);
+  const sections = ["Check the transmitter first. ", "Programming the universal\nremote control for a sample television. ",
+    "Select Add Remote. ", "Other controls. ".repeat(200), "Sample television. Erasing Universal Remotes."];
+  db.prepare("INSERT INTO contents VALUES('manual',?)").run(sections.join(""));
+  let start = 0;
+  for (const section of sections) {
+    db.prepare("INSERT INTO chunks VALUES('manual',?,?,?)").run(start, start + section.length, section);
+    start += section.length;
+  }
+  const doc = {id:"manual",ext:"pdf",hash:"verified"};
+  const question = "How do I program the universal remote control for a sample television?";
+  const result = expandedPassage(db,doc,question);
+  assert.match(result,/Check the transmitter/);
+  assert.match(result,/Select Add Remote/);
+  assert.doesNotMatch(result,/Erasing/);
+  assert.equal(expandedPassage(db,{...doc,hash:"changed"},question), undefined);
+  assert.equal(expandedPassage(db,doc,"How to repair faulty lights on a sample television"), undefined);
+});
+
 async function fixture(t) {
   const parent = await fs.mkdtemp(path.join(os.tmpdir(), "personal-test-"));
   const root = path.join(parent,"drive");

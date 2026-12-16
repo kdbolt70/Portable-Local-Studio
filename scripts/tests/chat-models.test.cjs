@@ -32,6 +32,20 @@ test("normal switches are immediate, restrictions and compatibility risks requir
   assert.equal(switchWarnings({}, { tokens: 2000, contextSize: 2048 }).length, 1);
 });
 
+test("switching model capabilities preserves both sides of the previous turn in the next request", async t => {
+  const { historyForModel } = await helpers;
+  const { streamChatWithLlm } = await import("../../app/frontend/src/services/api.js");
+  const thread = [{ role: "user", content: "Remember maple." }, { role: "assistant", content: "OK." }];
+  const followUp = { role: "user", content: "What word?" };
+  t.mock.method(global, "fetch", async (_, options) => {
+    assert.deepEqual(JSON.parse(options.body).messages, [...thread, followUp]);
+    return new Response('data: {"choices":[{"delta":{"content":"maple"}}]}\n\ndata: [DONE]\n\n');
+  });
+  for (const vision of [true, false]) {
+    await streamChatWithLlm([...historyForModel(thread, vision), followUp]);
+  }
+});
+
 test("a text-only turn omits images without mutating the original chat", async () => {
   const { historyForModel } = await helpers;
   const messages = [{ role: "user", content: [{type: "text", text: "Read this"}, {type: "image_url", image_url: {url: "data:image/png"}}] }];

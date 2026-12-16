@@ -771,6 +771,7 @@ function App() {
         {/* Top telemetry specs chips bar */}
         {showTopBar && (
         <TopStatusBar
+          openLibrary={openLibrary}
           showAlert={showAlert}
           showModel={activeTab !== "home" && activeTab !== "chat"}
           onImageUnloaded={handleImageUnloaded}

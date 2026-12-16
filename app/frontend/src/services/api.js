@@ -558,6 +558,7 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
   let timings = null;
   let finishReason = null;
   let webSources = [];
+  let libraryContext;
   let libraryWarnings = [];
 
   const normalizeTextDelta = (value) => {
@@ -603,6 +604,7 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
     }
     if (eventName === "web_sources") {
       webSources = parsed.sources || [];
+      libraryContext = parsed.library_context;
       libraryWarnings = parsed.library_warnings || [];
       return false;
     }
@@ -653,6 +655,7 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
     if (!finished && buffer.trim()) consumeEvent(buffer);
     if (!content && !reasoningContent) throw new Error("The text model returned an empty streamed response.");
     return { content, reasoningContent, usage, timings, finishReason, webSources,
+      ...(libraryContext ? { libraryContext } : {}),
       ...(libraryWarnings.length ? { libraryWarnings } : {}) };
   } finally {
     reader.releaseLock();

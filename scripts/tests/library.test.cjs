@@ -2,12 +2,60 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { listLibraries, searchLibrary, lookupSources } = require("../search/library");
 
+test("local follow-ups retain the previous topic without attachment text or model claims", () => {
+  const { libraryQuestion } = require("../search/library");
+  const ask = content => libraryQuestion([
+    { role: "user", content: "TV remote [Attached File: doc] private text" },
+    { role: "assistant", content: "Unverified answer" },
+    { role: "user", content },
+  ], value => value);
+  assert.equal(ask("How do I program it?"), "How do I program it? TV remote");
+  assert.equal(ask("Battery size?"), "Battery size?");
+  assert.equal(ask("[Attached File: x] secret"), "");
+});
+
 const feed = ["wiki", "coffee", "browse"].map(id =>
   '<entry><title>' + (id === "coffee" ? "Coffee Q&amp;A" : id) + '</title>' +
   '<tags>' + (id === "coffee" ? "_category:stack_exchange;" : "") +
   '_ftindex:' + (id === "browse" ? "no" : "yes") + '</tags>' +
   '<link href="/content/' + id + '"/></entry>').join("");
 const item = (path, title) => "<item><title>" + title + "</title><link>" + path + "</link></item>";
+
+test("health tests each indexed site, excludes browse-only sites and distinguishes stale search from a dead service", async t => {
+  const { libraryHealth } = require("../search/library");
+  const { personal } = require("../search/personal.cjs");
+  t.mock.method(personal, "health", async () => ({state:"empty", eligible:0}));
+  const checked = [];
+  let down = false;
+  t.mock.method(global, "fetch", async url => {
+    if (down || new URL(url).port !== "15421") throw Error("Offline");
+    if (url.pathname.startsWith("/catalog/")) return new Response(feed);
+    const id = url.searchParams.get("books.name");
+    checked.push(id);
+    return id === "wiki" ? new Response("DatabaseError", {status:500}) : new Response("<rss></rss>");
+  });
+  const result = await libraryHealth();
+  assert.deepEqual(checked.sort(), ["coffee","wiki"]);
+  assert.deepEqual(result.sites, {state:"limited", indexed:1, browse:1, failed:["wiki"]});
+  assert.equal(result.state, "limited");
+  down = true;
+  assert.equal((await libraryHealth()).state,"unavailable");
+});
+
+test("answer labels count distinct valid citations and keep unknown history, Web and general chat separate", async () => {
+  const { answerSource, retryQuestion } = await import("../../app/frontend/src/services/answerSource.js");
+  const answer = (stats,extra={}) => answerSource({role:"assistant",generationStats:{status:"complete",...stats},...extra});
+  assert.match(answer({}).label,/No sources recorded/);
+  assert.equal(answer({general:true}).retry,true);
+  assert.match(answer({web:true}).label,/No web sources/);
+  assert.equal(answer({status:"streaming"}),null);
+  const data = {content:"One [1] again [1] and [9]",webSources:[{provider:"kiwix",index:1},{provider:"soma",index:2}]};
+  assert.match(answer({selectionCount:3},data).label,/3 searched · 2 supplied · 1 cited/);
+  assert.match(answer({selectionCount:3},{...data,libraryWarnings:["failed"]}).label,/3 selected/);
+  assert.equal(retryQuestion({role:"user",content:"Question?\n[Attached File: private] hidden"}),"Question?");
+  assert.equal(retryQuestion({role:"user",content:[{type:"text",text:"Draft"},{type:"image_url"}]}),"Draft");
+  assert.equal(retryQuestion({role:"assistant",content:"wrong"}),"");
+});
 
 function fixture(t, items) {
   const calls = [];
@@ -135,12 +183,13 @@ test("both chat clients send selection and preserve local source links", async t
     assert.equal(body.useWeb, false);
     const library_warnings = ["Unavailable site"];
     if (!body.stream) return Response.json({ choices: [{ message: { content: "Plant [1]" } }], web_sources: sources, library_warnings });
-    return new Response("event: web_sources\ndata: " + JSON.stringify({ sources, library_warnings }) + "\n\n" +
+    return new Response("event: web_sources\ndata: " + JSON.stringify({ sources, library_warnings, library_context: "[1] Plant\nLeaf" }) + "\n\n" +
       'data: {"choices":[{"delta":{"content":"Plant [1]"}}]}\n\ndata: [DONE]\n\n');
   });
   for (const chat of [chatWithLlm, streamChatWithLlm]) {
     const reply = await chat([{ role: "user", content: "Plant" }], { libraryIds: ["wiki"] });
     assert.deepEqual(reply.webSources, sources);
+    if (chat === streamChatWithLlm) assert.equal(reply.libraryContext, "[1] Plant\nLeaf");
     assert.deepEqual(reply.libraryWarnings, ["Unavailable site"]);
     assert.equal(reply.content, "Plant [1]");
   }
