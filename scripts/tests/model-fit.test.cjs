@@ -32,6 +32,46 @@ test("accept only settings supported in a fit preview", () => {
     { preferredBackend: "fake" }, { vramFreeMiB: 99999 }]) assert.equal(validSettings(settings), false);
 });
 
+test("draft preview resolves a single inventory model with its projector and skips ranking", async () => {
+  const settings = { ...options.settings, previewFilename: chat.filename, mlock: true };
+  assert.ok(validSettings(settings));
+  for (const previewFilename of ["", "../chat.gguf", "C:\\chat.gguf", 42, "chat.txt"])
+    assert.equal(validSettings({ previewFilename }), false);
+  const vision = { ...chat, catalog: { ...chat.catalog, visionProjector: "digest" } };
+  const projector = { filename: "vision.gguf", isProjector: true, sizeBytes: 128 * 2 ** 20, catalog: { sha256: "digest" } };
+  let calls = 0;
+  const input = { ...options, settings, models: [{ ...chat, filename: "other.gguf" }, vision, projector],
+    probe: async (model, backend, effective) => {
+      calls++;
+      assert.equal(model, vision);
+      assert.deepEqual(effective, { ...options.settings, mlock: true });
+      return { pools };
+    } };
+  const report = await evaluateLibrary(input);
+  assert.equal(report.models.length, 1);
+  assert.equal(report.models[0].projectorMiB, 128);
+  assert.equal(report.models[0].configuration, undefined);
+  assert.equal(report.recommendation, null);
+  assert.deepEqual(report.ranking, []);
+  for (const previewFilename of ["gone.gguf", projector.filename]) {
+    const missing = await evaluateLibrary({ ...input, settings: { previewFilename } });
+    assert.deepEqual(missing.models, []);
+  }
+  assert.equal(calls, 1);
+});
+
+test("preview tests a representable layer count and avoids advice under worker pressure", async () => {
+  const input = { ...options, models: [{ ...chat, metadata: { blockCount: 120 } }],
+    settings: { ...options.settings, previewFilename: chat.filename },
+    probe: async (_, backend, settings) => settings.gpuLayers === 49 ? { pools } :
+      { pools: parseFit("Vulkan0 8100 300 200\nHost 300 0 20") } };
+  const report = await evaluateLibrary(input);
+  assert.deepEqual(report.models[0].suggestion, { gpuLayers: 49 });
+  const active = await evaluateLibrary({ ...input, snapshot: { ...snapshot, activeModel: "other.gguf" } });
+  assert.equal(active.models[0].reason, "worker-active");
+  assert.equal(active.models[0].suggestion, undefined);
+});
+
 test("saved backend hints yield to explicit preferences, including Auto", () => {
   const candidates = [vulkan, cpu];
   assert.equal(orderBackends(candidates, undefined, "cpu")[0], cpu);

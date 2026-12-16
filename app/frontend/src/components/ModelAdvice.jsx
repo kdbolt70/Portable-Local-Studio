@@ -7,13 +7,13 @@ import "../styles/model-advice.css";
 
 const icons = { recommended: Star, fits: CircleCheck, tight: TriangleAlert, unlikely: CircleMinus, unknown: CircleHelp };
 
-export function useModelAdvice(enabled, models, active, settings, preference) {
+export function useModelAdvice(enabled, models, active, settings, preference, previewFilename) {
   const [state, setState] = useState(null);
   const [version, refresh] = React.useReducer(n => n + 1, 0);
-  const request = React.useMemo(() => {
-    const { preferredBackend, contextSize, gpuLayers, batchSize, ubatchSize, cacheTypeK, cacheTypeV, flashAttn, mmap } = settings || {};
-    return { preference, preferredBackend, contextSize, gpuLayers, batchSize, ubatchSize, cacheTypeK, cacheTypeV, flashAttn, mmap };
-  }, [settings, preference]);
+  const { preferredBackend, contextSize, gpuLayers, batchSize, ubatchSize, cacheTypeK, cacheTypeV, flashAttn, mmap, mlock } = settings || {};
+  const request = React.useMemo(() => ({
+    preference, previewFilename, preferredBackend, contextSize, gpuLayers, batchSize, ubatchSize, cacheTypeK, cacheTypeV, flashAttn, mmap, mlock,
+  }), [preference, previewFilename, preferredBackend, contextSize, gpuLayers, batchSize, ubatchSize, cacheTypeK, cacheTypeV, flashAttn, mmap, mlock]);
   const key = React.useMemo(() => ({ models, request, active, enabled, version }), [models, request, active, enabled, version]);
   useEffect(() => {
     if (!enabled || !models.length) return;
@@ -27,9 +27,9 @@ export function useModelAdvice(enabled, models, active, settings, preference) {
       } catch {
         if (!signal.aborted) setState({ key, failed: true });
       }
-    }, 180);
+    }, previewFilename ? 400 : 180);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [key, enabled, models, request]);
+  }, [key, enabled, models, request, previewFilename]);
   const current = state?.key === key ? state : null;
   const report = current?.report;
   const winner = !active && report ? recommendationFor(report, models) : null;
@@ -38,13 +38,13 @@ export function useModelAdvice(enabled, models, active, settings, preference) {
     rowFor: model => report?.models?.find(row => row.filename === model.filename) };
 }
 
-export function FitBadge({ advice, model }) {
+export function FitBadge({ advice, model, showNote = true }) {
   const badge = badgeFor(model, advice.rowFor(model), advice.winner);
   if (!badge) return null;
   const Icon = icons[badge.kind];
   return <span className="fit-line">
     <span className="fit-chip" data-fit={badge.kind}><Icon size={13} aria-hidden="true" />{fitLabels[badge.kind]}</span>
-    <span>{badge.note}</span>
+    {showNote && <span>{badge.note}</span>}
   </span>;
 }
 

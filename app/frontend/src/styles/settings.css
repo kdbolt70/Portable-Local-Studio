@@ -21,6 +21,23 @@
   padding-bottom: 24px;
 }
 
+.settings-fit .advice-toolbar select {
+  flex: 1 1 220px;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.settings-fit-summary {
+  display: grid;
+  gap: 4px;
+  margin: 10px 0 6px;
+  font-variant-numeric: tabular-nums;
+}
+.settings-fit .advice-hardware {
+  border-top: 1px solid var(--border-color);
+  margin-top: 10px;
+  padding-top: 8px;
+}
+
 .settings-group-label:first-child {
   margin-top: 20px;
 }

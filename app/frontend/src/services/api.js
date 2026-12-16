@@ -889,11 +889,11 @@ export async function deleteTtsOutput(filename) {
 }
 
 export async function getModelFit(settings = {}, signal) {
-  const { preference, preferredBackend, contextSize, gpuLayers, cacheTypeK, cacheTypeV,
+  const { preference, previewFilename, mlock, preferredBackend, contextSize, gpuLayers, cacheTypeK, cacheTypeV,
     batchSize, ubatchSize, flashAttn, mmap } = settings;
   const probe = () => fetch("/api/llm/fit", {
     method: "POST", signal, headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ preference, preferredBackend, contextSize, gpuLayers, cacheTypeK, cacheTypeV,
+    body: JSON.stringify({ preference, previewFilename, mlock, preferredBackend, contextSize, gpuLayers, cacheTypeK, cacheTypeV,
       batchSize, ubatchSize, flashAttn, mmap }),
   });
   let res = await probe();

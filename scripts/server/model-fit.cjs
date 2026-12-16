@@ -5,6 +5,7 @@ const { targets, review, configurations, describeConfiguration, rank } = require
 const integer = (min, max) => n => Number.isInteger(n) && n >= min && n <= max;
 const cacheType = type => ["q4_0", "q8_0", "f16"].includes(type);
 const validators = {
+  previewFilename: name => typeof name === "string" && name.length <= 255 && /^[^\\/:\x00-\x1f]+\.gguf$/i.test(name),
   preference: key => typeof key === "string" && Object.hasOwn(targets, key),
   preferredBackend: key => ["auto", "cpu", "vulkan", "cuda", "hip", "rocm", "sycl", "metal", "system"].includes(key),
   contextSize: n => n === 0 || integer(512, 32768)(n),
@@ -14,6 +15,7 @@ const validators = {
   cacheTypeK: cacheType, cacheTypeV: cacheType,
   flashAttn: value => typeof value === "boolean",
   mmap: value => typeof value === "boolean",
+  mlock: value => typeof value === "boolean",
 };
 
 function validSettings(settings) {
@@ -74,10 +76,11 @@ function assess(pools, backend, snapshot, projectorMiB = 0, fileMiB = 0) {
 }
 
 async function evaluateLibrary({ models, settings, candidates, saved, resolve, probe, snapshot, signal }) {
-  const { preference = "balanced", ...requested } = settings;
+  const { preference = "balanced", previewFilename, ...requested } = settings;
   const rows = [];
   for (const model of models) {
-    if (model.isProjector) continue;
+    // Match only existing inventory entries. Keep the full inventory for projector resolution.
+    if (model.isProjector || (previewFilename && model.filename !== previewFilename)) continue;
     const policy = model.eligibility;
     const row = { filename: model.filename, id: model.catalog?.id, category: model.catalog?.category,
       eligible: policy.recommend, fit: "unknown", reason: "unavailable" };
@@ -111,7 +114,7 @@ async function evaluateLibrary({ models, settings, candidates, saved, resolve, p
       return value;
     }
     Object.assign(row, await estimate(backend, requested), review(model, projector));
-    if (!row.excluded && !snapshot.activeModel) {
+    if (!previewFilename && !row.excluded && !snapshot.activeModel) {
       const unavailable = new Set();
       for (const { backend: target, input } of configurations(model, requested, ordered, preference)) {
         if (signal.aborted) break;
@@ -133,7 +136,9 @@ async function evaluateLibrary({ models, settings, candidates, saved, resolve, p
     const blocks = model.metadata?.blockCount;
     if (row.reason === "vram" && integer(2, 1024)(blocks)) {
       const layers = row.settings.gpuLayers < 0 ? blocks : Math.min(blocks, row.settings.gpuLayers);
-      if (layers > 1) alternatives.push([backend, { gpuLayers: Math.floor(layers / 2) }]);
+      // The Settings slider reserves 50 for full offload.
+      const half = Math.floor(layers / 2);
+      if (half > 0) alternatives.push([backend, { gpuLayers: previewFilename ? Math.min(49, half) : half }]);
     }
     if (cpu && backend !== cpu) alternatives.push([cpu, { preferredBackend: "cpu", contextSize: Math.min(2048, row.settings.contextSize) }]);
     for (const [target, change] of alternatives) {
@@ -145,9 +150,9 @@ async function evaluateLibrary({ models, settings, candidates, saved, resolve, p
       }
     }
   }
-  const { ranking, decidingFactor } = signal.aborted || snapshot.activeModel ? { ranking: [] } : rank(rows, preference);
+  const { ranking, decidingFactor } = signal.aborted || snapshot.activeModel || previewFilename ? { ranking: [] } : rank(rows, preference);
   const winner = rows.find(row => row.filename === ranking[0]);
-  const reason = signal.aborted ? "cancelled" : snapshot.activeModel ? "worker-active" :
+  const reason = signal.aborted ? "cancelled" : previewFilename ? "preview" : snapshot.activeModel ? "worker-active" :
     winner ? decidingFactor : rows.some(row => row.excluded === "verification-required") ?
       "verification-required" : "no-qualified-model";
   return { snapshot, unit: "MiB", provisional: true, models: rows, preference, ranking,

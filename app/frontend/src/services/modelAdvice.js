@@ -48,6 +48,29 @@ export function configurationLabel(settings) {
   return [backend, contextLabel(settings.contextSize), offload].filter(Boolean).join(" · ");
 }
 
+export function previewModel(models, selected, running, previous) {
+  for (const name of [selected, running, previous]) {
+    const match = models.find(model => model.filename === name);
+    if (match) return match;
+  }
+  return models.find(model => !model.eligibility?.warning) || models[0];
+}
+
+// Only offer the exact changes the estimator tried. Never merge arbitrary
+// response fields into the user's settings.
+export function draftAdjustment(row) {
+  const change = row?.suggestion;
+  if (!change || !["tight", "unlikely"].includes(row.fit)) return null;
+  const { preferredBackend, contextSize, gpuLayers } = change;
+  const labels = [];
+  if (preferredBackend === "cpu") labels.push("CPU only");
+  if (Number.isInteger(contextSize) && contextSize >= 512 && contextSize <= 32768 && contextSize % 512 === 0)
+    labels.push(contextLabel(contextSize));
+  if (Number.isInteger(gpuLayers) && gpuLayers >= 0 && gpuLayers < 50) labels.push(gpuLayers + " GPU layers");
+  if (!labels.length || labels.length !== Object.keys(change).length) return null;
+  return { label: labels.join(" · "), apply: draft => ({ ...draft, ...change, performanceProfile: "custom" }) };
+}
+
 export function recommendationFor(report, models) {
   const model = models.find(item => item.filename === report?.recommendation);
   if (!model?.eligibility?.recommend || model.eligibility.warning || model.missing || model.changed || model.linkedFrom ||

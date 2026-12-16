@@ -1,4 +1,5 @@
 import { enabledScreen } from "../features";
+import SettingsFitPreview from "./SettingsFitPreview";
 import React, { memo, useEffect, useState, useCallback, useRef } from "react";
 import { Check, ChevronDown, DownloadCloud, RefreshCw } from "lucide-react";
 import {
@@ -188,6 +189,7 @@ function HardwareSummary({ specs }) {
 
 // ─── Main Settings Component ───
 function Settings({
+  visible,
   constraints,
   setConstraints,
   activeModel,
@@ -885,6 +887,8 @@ function Settings({
         <HardwareSummary specs={specs} />
 
         <div className="page-section-label settings-group-label">Model and context</div>
+        {visible && <SettingsFitPreview draft={pendingTextSettings} setDraft={setPendingTextSettings}
+          running={llmStatus.ready || llmStatus.running ? llmStatus.settings?.model : null} />}
         <ul className="row-list">
           <SettingRow
             title="System prompt"
@@ -987,10 +991,10 @@ function Settings({
               <Choice
                 label="Text backend"
                 value={pendingTextSettings.preferredBackend || "auto"}
-                options={llmBackends.available.map((backend) => ({
+                options={[{ id: "auto", label: "Auto" }, ...llmBackends.available.filter(backend => backend.key !== "auto").map((backend) => ({
                   id: backend.key,
                   label: backend.key === "cpu" ? "CPU only" : backend.key.toUpperCase(),
-                }))}
+                }))]}
                 onSelect={(key) => updateTextSetting("preferredBackend", key)}
               />
             </SettingRow>
