@@ -140,3 +140,18 @@ test("no recommendations during an active session or after cancellation", async 
   assert.equal(cancelled.recommendationReason, "cancelled");
   assert.equal(cancelled.recommendation, null);
 });
+
+test("first launch estimates catalog pairs but requires verification before automatic start", async () => {
+  const [model, projector] = small();
+  model.identity = projector.identity = "catalog";
+  model.eligibility = eligibility(model, true, projector);
+  const report = await run({}, { models: [model, projector] });
+  assert.deepEqual(report.startupRanking, [model.filename]);
+  assert.equal(report.recommendation, null);
+  assert.equal(report.models[0].pendingVerification, true);
+  assert.ok(report.models[0].startupSettings.contextSize);
+  const { checkSelection } = require("../server/model-eligibility.cjs");
+  assert.throws(() => checkSelection(model, { automatic: true }), /ineligible/);
+  projector.catalog.status = "restricted";
+  assert.deepEqual((await run({}, { models: [model, projector] })).startupRanking, []);
+});

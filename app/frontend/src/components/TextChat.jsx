@@ -9,14 +9,15 @@ import {
   stopServer,
   getDownloadProgress,
   getLlmStatus,
-  getModelFit,
+  getModelFit, loadingPreferences, verifyModel,
   getTextInventory,
   streamChatWithLlm,
   startLlm,
   stopLlm,
 } from "../services/api";
 import katex from "katex";
-import { checkedOptions } from "../services/modelAdvice";
+import { useModelAdvice } from "./ModelAdvice";
+import { startPreferred, checkedOptions } from "../services/modelAdvice";
 import ChatModelPicker from "./ChatModelPicker";
 import { modelName, historyForModel, switchWarnings, loadSelection } from "../services/chatModels";
 import LibraryPicker from "./LibraryPicker";
@@ -156,6 +157,13 @@ function TextChat({
 
   const [models, setModels] = useState([]);
   const [preference, setPreference] = useState(undefined);
+  const [loading, setLoading] = useState(null);
+  const [startError, setStartError] = useState("");
+  const [cancelled, setCancelled] = useState(false);
+  const [progress, setProgress] = useState("");
+  const loadController = useRef(null);
+  const startup = useRef(true);
+  const submitting = useRef(false);
   const [inventoryError, setInventoryError] = useState("");
   const inventoryVersion = useRef(0);
   const [status, setStatus] = useState({ ready: false, running: false, settings: {} });
@@ -218,8 +226,8 @@ function TextChat({
 
   const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
-  const getAutoMaxResponseTokens = (promptTokens, thinkingEnabled) => {
-    const contextLimit = Number(status.settings?.contextSize || textSettings?.contextSize || 4096);
+  const getAutoMaxResponseTokens = (promptTokens, thinkingEnabled, settings) => {
+    const contextLimit = Number(settings?.contextSize || textSettings?.contextSize || 4096);
     const safetyBuffer = thinkingEnabled ? 768 : 512;
     const preferredMinimum = thinkingEnabled ? 512 : 256;
     const available = contextLimit - promptTokens - safetyBuffer;
@@ -481,6 +489,7 @@ function TextChat({
       if (version !== inventoryVersion.current) return;
       setInventoryError("");
       setPreference(inventory.preference);
+      setLoading(inventory.loading);
       setModels(inventory.models.filter(model => model.eligibility?.manual ?? (!model.isProjector && !model.linkedFrom && !model.missing)));
     } catch (error) {
       if (version !== inventoryVersion.current) return;
@@ -517,10 +526,10 @@ function TextChat({
     return () => clearInterval(timer);
   }, [refresh, visible]);
 
-  // A top-bar unload also changes the startup shortcut.
+  // Recheck available memory and the saved selection after a top-bar unload.
   const wasReady = useRef(false);
   useEffect(() => {
-    if (wasReady.current && !status.ready && visible) refreshModels();
+    if (wasReady.current && !status.ready && visible && !switching.current) refreshModels();
     wasReady.current = status.ready;
   }, [status.ready, visible, refreshModels]);
 
@@ -566,14 +575,110 @@ function TextChat({
     followGenerationRef.current = distanceFromBottom <= 24;
   };
 
+  const advice = useModelAdvice(visible && !loadingModel && !status.running && !isBusy, models, selectedModel, textSettings, recommendationChoice[0]);
+  const candidate = models.find(model => model.filename === advice.report?.startupRanking?.[0]);
+  const previous = models.find(model => model.filename === preference?.filename);
+  const manual = loading?.mode === "manual";
+  // A pending question belongs to the draft and thread it came from.
+  useEffect(() => () => {
+    if (submitting.current) loadController.current?.abort();
+  }, [home, activeConversationId, newChat, visible]);
+
+  async function ensureReady() {
+    if (switching.current || isBusy || !loading) return;
+    if (status.ready && !loading.minutes) {
+      if (preference && preference.filename !== selectedModel) {
+        setStartError("The active model differs from your selection. Choose a model to continue.");
+        return;
+      }
+      return status;
+    }
+    switching.current = true;
+    statusVersion.current++;
+    const controller = loadController.current = new AbortController();
+    const { signal } = controller;
+    setStartError("");
+    setCancelled(false);
+    try {
+      const current = await getLlmStatus();
+      signal.throwIfAborted();
+      if (current.ready) {
+        setStatus(current);
+        if (preference && preference.filename !== current.settings.model) throw Error("Model changed. Check the selector.");
+        return current;
+      }
+      // An idle timer can release the worker between two UI polls.
+      setStatus(current);
+      if (manual && submitting.current) return;
+      setIsBusy(true);
+      setLoadingModel(previous?.filename || candidate?.filename || "Checking memory");
+      const report = await getModelFit(advice.request, signal);
+      const result = await startPreferred({
+        report, models, preference, fallback: loading.fallback, signal,
+        async start(filename, options, verify) {
+          setLoadingModel(filename);
+          const notice = options.modelFallback ? "Trying a fallback model. " : "";
+          setProgress(notice);
+          if (verify) {
+            const files = await verifyModel(filename, signal, ({ bytes, total }) => {
+              setProgress(notice + "Checking files " + Math.floor(100 * bytes / (total || 1)) + "%");
+            });
+            if (!files.length || files.some(file => file.status !== "match")) throw Error("Model verification failed. Check files in Models.");
+            setProgress(notice);
+            signal.throwIfAborted();
+          }
+          return startLlm(filename, { ...buildTextStartOptions(textSettings), ...options, onDemand: true, signal });
+        },
+      });
+      signal.throwIfAborted();
+      if (!result.ready) throw Error("Check the model in Models and retry.");
+      setStatus({ ...result, running: true });
+      return result;
+    } catch (error) {
+      if (signal.aborted) setCancelled(true);
+      else if (error.code === "CPU_RETRY_AVAILABLE" || /out of memory|allocation failed/i.test(error.message)) {
+        setStartError("Free some memory or choose a smaller model. You can also try CPU only in Settings.");
+      } else setStartError(error.message);
+      await refreshModels();
+    } finally {
+      switching.current = false;
+      setLoadingModel(null);
+      setProgress("");
+      setIsBusy(false);
+      loadController.current = null;
+    }
+  }
+
+  useEffect(() => {
+    if (!loading || !startup.current) return;
+    startup.current = false;
+    if (loading.mode === "preload" && !status.ready && !status.running) ensureReady();
+  }, [loading]);
+
   const handleModelChange = async (filename, advice) => {
     if (isBusy || switching.current) return;
     const model = models.find(item => item.filename === filename);
-    if (filename && !model) return;
+    if (filename && filename !== "automatic" && !model) return;
     switching.current = true;
     statusVersion.current++;
+    setStartError("");
+    setCancelled(false);
     let loadedSelection = false;
     try {
+      if (filename && filename === selectedModel) {
+        await loadingPreferences({ activeModel: filename });
+        await refreshModels();
+        return;
+      }
+      if (filename === "automatic") {
+        if (preference && status.ready) {
+          await stopLlm();
+          setStatus({ ready: false, settings: {} });
+        }
+        await loadingPreferences({ automatic: true });
+        await refreshModels();
+        return;
+      }
       if (model) {
         const warnings = switchWarnings(model, {
           images: messages.some(messageContainsImage) || attachments.some(a => a.type === "image"),
@@ -590,6 +695,8 @@ function TextChat({
         })) return;
 
         setIsBusy(true);
+        loadController.current = new AbortController();
+        loadController.current.manualSwitch = true;
         setLoadingModel(filename);
         const suggested = await checkedOptions(advice, filename, getModelFit);
         if (cancelLoad.current) return;
@@ -598,7 +705,7 @@ function TextChat({
           setServerRunning?.(false);
         }
         const result = await loadSelection(startLlm, filename,
-          { ...buildTextStartOptions(textSettings), ...suggested, reviewedWarning: model.eligibility?.warning },
+          { ...buildTextStartOptions(textSettings), ...suggested, signal: loadController.current.signal, reviewedWarning: model.eligibility?.warning },
           showConfirm, () => cancelLoad.current);
         if (!result) {
           await refreshModels();
@@ -608,6 +715,7 @@ function TextChat({
         loadedSelection = result.ready;
         if (cancelLoad.current) return;
         setStatus({ ...result, running: true });
+        await refreshModels();
         if (result.warning) showAlert({ title: "Model loaded", message: result.warning });
         else if (contextUsed + estimateTokens(input) >= result.settings.contextSize) {
           showAlert({ title: "Chat may be too long", message: "The loaded context is smaller than this estimated chat. Increase context in Settings or start a new chat. Your history is still here." });
@@ -621,11 +729,13 @@ function TextChat({
     } catch (err) {
       setStatus(await getLlmStatus().catch(() => ({ ready: false, settings: {} })));
       await refreshModels();
+      if (!cancelLoad.current) setStartError(err.message);
       if (!cancelLoad.current) showAlert({
         title: model ? "Could not load " + modelName(model) : "Could not unload model",
         message: err.message || String(err), danger: true,
       });
     } finally {
+      loadController.current = null;
       if (cancelLoad.current) {
         // A failed switch can leave the previous model running.
         if (loadedSelection) await stopLlm({ manual: true }).catch(() => {});
@@ -641,6 +751,9 @@ function TextChat({
   };
 
   const handleCancelLlmLoad = () => {
+    setCancelled(true);
+    loadController.current?.abort();
+    if (!loadController.current?.manualSwitch) return;
     cancelLoad.current = true;
     setUnloadPending(true);
   };
@@ -651,6 +764,12 @@ function TextChat({
   };
 
   const sendMessage = async (repeat = null) => {
+    if (submitting.current) return;
+    submitting.current = true;
+    try { await submit(repeat); } finally { submitting.current = false; }
+  };
+
+  const submit = async repeat => {
     const text = repeat ? repeat.question : input.trim();
     const files = repeat ? [] : attachments;
     const sources = repeat ? repeat.ids : libraryIds;
@@ -660,7 +779,12 @@ function TextChat({
     const history = repeat ? messages.slice(0, repeat.index - 1) : messages;
     if (repeat && (!sources.length || messages[repeat.index] !== repeat.answer)) return;
     const hasAttachments = files.length > 0;
-    if (!historySession || dictating || (!text && !hasAttachments) || isBusy || switching.current || !status.ready) return;
+    if (!historySession || dictating || (!text && !hasAttachments) || isBusy || switching.current || !loading || (manual && !status.ready)) return;
+    const ready = await ensureReady();
+    if (!ready) return;
+    const selectedModel = ready.settings.model;
+    const supportsVision = ready.settings.supportsVision;
+    const deepThinkEnabled = ready.settings.enableThinking;
     if (!home && isRemoved(activeConversationId)) return;
     if (!supportsVision && files.some(a => a.type === "image")) {
       showAlert({ title: "Image attached", message: "Choose a model with Images or remove the image before sending." });
@@ -822,9 +946,10 @@ function TextChat({
       const manualMaxTokens = textSettings?.maxTokens || 1024;
       const effectiveMaxTokens = textSettings?.responseTokenMode === "manual"
         ? (thinkingEnabled ? Math.max(manualMaxTokens, 1024) : manualMaxTokens)
-        : getAutoMaxResponseTokens(promptTokenEstimate, thinkingEnabled);
+        : getAutoMaxResponseTokens(promptTokenEstimate, thinkingEnabled, ready.settings);
 
       const response = await streamChatWithLlm(requestMessages, {
+        expectedModel: selectedModel,
         historySession,
         temperature: textSettings?.temperature || 0.7,
         maxTokens: effectiveMaxTokens,
@@ -1011,7 +1136,7 @@ function TextChat({
   const contextMax = status.settings?.contextSize || 4096;
   const contextUsed = home ? 0 : tokenUsage.total_tokens || 0;
   const contextPercent = Math.min(100, Math.round((contextUsed / contextMax) * 100));
-  const composerPlaceholder = dictating ? "Your words will appear here for review" : home ? "What would you like to know?" : status.ready ? "Ask anything" : "Select a model to start chatting";
+  const composerPlaceholder = dictating ? "Your words will appear here for review" : home ? "What would you like to know?" : "Ask anything";
 
   const homeSuggestions = [
     ...(status.ready ? [
@@ -1023,26 +1148,29 @@ function TextChat({
     features.standaloneSpeech && { Icon: AudioLines, label: "Turn text into speech", onClick: () => setActiveTab?.("tts") },
   ].filter(Boolean);
 
-  const previous = models.find(model => model.filename === preference?.filename);
-  const idle = !status.ready && !status.running && !isBusy && !dictating;
-  const showChoices = idle && !inventoryError && preference !== undefined && !previous && !preference?.unloaded;
-
+  const activeName = modelName(models.find(model => model.filename === selectedModel) || { filename: selectedModel });
+  const mismatch = status.ready && preference && preference.filename !== selectedModel;
+  const error = mismatch ? "Choose the active model or reload your selection." : inventoryError || startError;
   const composer = (
     <div className="chat-composer">
-      {idle && inventoryError && <div className="chat-resume" role="alert">
-        <span>{inventoryError}</span>
-        <button className="btn" type="button" onClick={refreshModels}>Refresh</button>
-      </div>}
-      {idle && !inventoryError && preference && !preference.unloaded && (
-        <div className="chat-resume">
-          {previous ? <>
-            <span>Last used{previous.eligibility?.label && " · " + previous.eligibility.label}</span>
-            <button type="button" className="btn" onClick={() => handleModelChange(previous.filename)}>
-              Load {modelName(previous)}
-            </button>
-          </> : <span role="status">{preference.name} is unavailable or changed. Choose another model or check Models.</span>}
-        </div>
-      )}
+      <div className="chat-resume" role="status">
+        {loadingModel ? <>
+          <LoaderCircle size={14} className="progress-spinner" />
+          Starting AI… {modelName(models.find(model => model.filename === loadingModel) || { filename: loadingModel })} {progress}
+          <button type="button" className="btn" disabled={unloadPending} onClick={handleCancelLlmLoad}>Cancel</button>
+        </> : error && (!status.ready || mismatch) ? <>
+          <span>Unable to start AI. {error}</span>
+          {!mismatch && <button type="button" className="btn" onClick={inventoryError ? refreshModels : ensureReady}>Retry</button>}
+          <button type="button" className="btn" onClick={() => setActiveTab("models")}>Models</button>
+        </> : status.ready ? <>
+          AI ready · {activeName} · {status.settings.backendMode}
+          {status.settings.modelFallback && " (fallback model)"}
+          {(status.settings.cpuRetry || status.settings.backendFallbacks?.length > 0) && " (fallback backend or settings)"}
+        </> : cancelled && !manual ? "Startup cancelled. Your draft is safe." : manual ? <>
+          <span>Load a model before sending.</span>
+          <button type="button" className="btn" onClick={ensureReady}>Load</button>
+        </> : "AI will start automatically when you send a message."}
+      </div>
       {attachments.length > 0 && (
         <div className="chat-attachments">
           {attachments.map((att) => (
@@ -1056,7 +1184,7 @@ function TextChat({
               <button
                 type="button"
                 className="chat-attachment-remove"
-                onClick={() => setAttachments(prev => prev.filter(item => item.id !== att.id))}
+                disabled={isBusy} onClick={() => setAttachments(prev => prev.filter(item => item.id !== att.id))}
                 aria-label={`Remove ${att.name}`}
               >
                 <X size={14} />
@@ -1149,7 +1277,9 @@ function TextChat({
           </div>
 
           <div className="chat-composer-toolbar-right">
-            {!dictating && <ChatModelPicker models={models} choice={recommendationChoice} settings={textSettings} visible={visible} active={selectedModel} lastUsed={previous?.filename} busy={isBusy}
+            {!dictating && <ChatModelPicker models={models} choice={recommendationChoice}
+              advice={{ ...advice, candidate, pending: !status.ready && advice.pending }} preference={preference}
+              onAutomatic={() => handleModelChange("automatic")} active={selectedModel} visible={visible} lastUsed={previous?.filename} busy={isBusy}
               onSelect={handleModelChange} onOpen={() => refreshModels().catch(() => {})}
               onManage={() => setActiveTab?.("models")} />}
             {features.chatDictation && visible && (
@@ -1157,7 +1287,7 @@ function TextChat({
                 setActive={setDictating} setInput={setInput} textareaRef={textareaRef} showAlert={showAlert} />
             )}
 
-            {isBusy && status.ready ? (
+            {isBusy && status.ready && !loadingModel ? (
               <button type="button" className="chat-composer-stop-btn" onClick={handleStopGeneration} aria-label="Stop generating" title="Stop generating">
                 <Square size={14} fill="currentColor" />
               </button>
@@ -1166,7 +1296,7 @@ function TextChat({
                 type="button"
                 className="chat-composer-send-btn"
                 onClick={() => sendMessage()}
-                disabled={!historySession || dictating || (!input.trim() && attachments.length === 0) || !status.ready}
+                disabled={!historySession || dictating || (!input.trim() && attachments.length === 0) || isBusy || !loading || (manual && !status.ready)}
                 aria-label="Send message"
                 title="Send message"
               >
@@ -1193,48 +1323,14 @@ function TextChat({
       </dialog>}
       <section className="text-chat-main" aria-label={home ? "Home" : "Chat"}>
         {home ? (
-          <Launcher composer={loadingModel ? (
-            <div className="chat-loading" role="status">
-              <LoaderCircle className="progress-spinner" size={24} aria-hidden="true" />
-              <strong>Loading model</strong>
-              <p className="chat-loading-name">{modelName(models.find(model => model.filename === loadingModel) || { filename: loadingModel })}</p>
-              <button type="button" className="btn" disabled={unloadPending} onClick={handleCancelLlmLoad}>
-                {unloadPending ? "Unload queued" : "Unload when ready"}
-              </button>
-            </div>
-          ) : composer} search={search} setSearch={setSearch} draft={searchDraft} setDraft={setSearchDraft}
+          <Launcher composer={composer} search={search} setSearch={setSearch} draft={searchDraft} setDraft={setSearchDraft}
             openLibrary={openLibrary} conversations={conversations} resume={resume}
             recentSources={recentSources} rememberSource={rememberSource} dictating={dictating} />
-        ) : loadingModel ? (
-          <div className="chat-home">
-            <div className="chat-loading" role="status">
-              <LoaderCircle className="progress-spinner" size={28} aria-hidden="true" />
-              <h1 className="chat-home-title">Loading model</h1>
-              <p className="chat-loading-name">{modelName(models.find(model => model.filename === loadingModel) || { filename: loadingModel })}</p>
-              <p className="chat-loading-note">
-                Your chat and draft will stay here while the model loads.
-              </p>
-              <button type="button" className="m3-btn m3-btn-outlined" disabled={unloadPending} onClick={handleCancelLlmLoad}>
-                <Square size={13} fill="currentColor" aria-hidden="true" />
-                <span>{unloadPending ? "Unload queued" : "Unload when ready"}</span>
-              </button>
-            </div>
-          </div>
         ) : !hasMessages ? (
           <div className="chat-home">
             <h1 className="chat-home-title">What can I help with?</h1>
             {composer}
-            {showChoices && <div className="chat-start-options" role="group" aria-label="Choose a model to start">
-              {models.map(model => (
-                <button type="button" key={model.filename} onClick={() => handleModelChange(model.filename)}>
-                  <strong>{modelName(model)}</strong>
-                  {model.eligibility?.label && <span className="chat-model-warning">{model.eligibility.label}</span>}
-                  <small>{model.catalog?.description || model.size}</small>
-                </button>
-              ))}
-              {!models.length && <button type="button" onClick={() => setActiveTab?.("models")}>Add a model</button>}
-            </div>}
-            {homeSuggestions.length > 0 && !dictating && <ul className="chat-home-suggestions">
+            {homeSuggestions.length > 0 && !isBusy && !dictating && <ul className="chat-home-suggestions">
               {homeSuggestions.map(({ Icon, label, onClick }) => (
                 <li key={label}>
                   <button type="button" className="chat-home-suggestion" onClick={onClick}>

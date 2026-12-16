@@ -44,3 +44,24 @@ test("CPU recovery requires confirmation and runs at most once", async () => {
   assert.deepEqual(calls[2], { rememberSelection: true, cpuRetry: true });
   await assert.rejects(loadSelection(async () => { throw Error("Missing"); }, "model", {}, assert.fail), /Missing/);
 });
+
+test("loading preferences isolate hosts and opt-out clears the saved choice", t => {
+  const { hostPreferences } = require("../server/model-preference.cjs");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "host-choice-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const a = hostPreferences(root, "first");
+  const manual = choiceFor({ filename: "chat.gguf" });
+  assert.deepEqual(a.options, { mode: "needed", minutes: 0, remember: true, fallback: true });
+  assert.equal(a.select(manual), "");
+  assert.equal(a.configure({ mode: "manual", minutes: 15, fallback: false }), "");
+  const b = hostPreferences(root, "second");
+  assert.equal(b.choice, null);
+  assert.equal(b.options.mode, "needed");
+  assert.deepEqual(hostPreferences(root, "first").choice, manual);
+  assert.deepEqual(hostPreferences(root, "first").options, a.options);
+  assert.equal(a.configure({ remember: false, mode: "preload", minutes: -1 }), "");
+  assert.equal(a.options.minutes, 0);
+  assert.deepEqual(a.choice, manual);
+  assert.equal(hostPreferences(root, "first").choice, null);
+  assert.equal(hostPreferences(root, "first").options.mode, "preload");
+});

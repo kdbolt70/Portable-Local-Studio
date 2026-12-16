@@ -113,8 +113,10 @@ async function evaluateLibrary({ models, settings, candidates, saved, resolve, p
       estimates.set(key, value);
       return value;
     }
-    Object.assign(row, await estimate(backend, requested), review(model, projector));
-    if (!previewFilename && !row.excluded && !snapshot.activeModel) {
+    Object.assign(row, await estimate(backend, requested), review(model, projector, { previewVerification: true }));
+    // Estimate an unverified catalog pair for first use. Keep it out of
+    // ordinary recommendations until both files pass the digest check.
+    if (!previewFilename && (!row.excluded || row.pendingVerification) && !snapshot.activeModel) {
       const unavailable = new Set();
       for (const { backend: target, input } of configurations(model, requested, ordered, preference)) {
         if (signal.aborted) break;
@@ -150,12 +152,18 @@ async function evaluateLibrary({ models, settings, candidates, saved, resolve, p
       }
     }
   }
+  const startupRanking = signal.aborted || snapshot.activeModel || previewFilename ? [] : rank(rows, preference).ranking;
+  for (const row of rows) {
+    if (!row.pendingVerification) continue;
+    row.startupSettings = row.configuration?.settings;
+    delete row.configuration;
+  }
   const { ranking, decidingFactor } = signal.aborted || snapshot.activeModel || previewFilename ? { ranking: [] } : rank(rows, preference);
   const winner = rows.find(row => row.filename === ranking[0]);
   const reason = signal.aborted ? "cancelled" : previewFilename ? "preview" : snapshot.activeModel ? "worker-active" :
     winner ? decidingFactor : rows.some(row => row.excluded === "verification-required") ?
       "verification-required" : "no-qualified-model";
-  return { snapshot, unit: "MiB", provisional: true, models: rows, preference, ranking,
+  return { startupRanking, snapshot, unit: "MiB", provisional: true, models: rows, preference, ranking,
     recommendation: winner?.filename ?? null, recommendedSettings: winner?.configuration.settings ?? null,
     recommendationReason: reason };
 }

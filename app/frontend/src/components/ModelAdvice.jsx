@@ -63,7 +63,8 @@ export function ModelAdvice({ advice, choice, busy, onLoad, compact = false }) {
   const message = failed ? "Estimate unavailable. You can still choose a model." :
     pending ? "Checking memory and model settings…" :
     active ? "Unload the current model to get a recommendation." :
-    report.recommendationReason === "verification-required" ? "Verify a model to include it in recommendations." :
+    advice.candidate ? "Automatic will verify " + modelName(advice.candidate) + " before loading." :
+    report?.recommendationReason === "verification-required" ? "Verify a model to include it in recommendations." :
     "No verified model fits these settings comfortably.";
   return <section className="model-advice" aria-label="Model recommendation">
     <div className="advice-toolbar">

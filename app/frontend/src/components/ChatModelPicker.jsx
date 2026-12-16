@@ -3,17 +3,14 @@ import React, { useRef, useEffect } from "react";
 import { ChevronDown, Power, X } from "lucide-react";
 import { modelName, modelDetails } from "../services/chatModels";
 import ModelDetails from "./ModelDetails";
-import { FitBadge, ModelAdvice, useModelAdvice } from "./ModelAdvice";
+import { FitBadge, ModelAdvice } from "./ModelAdvice";
 
-export default function ChatModelPicker({ models, active, lastUsed, busy, onSelect, onOpen, onManage, choice, settings, visible }) {
+export default function ChatModelPicker({ models, active, lastUsed, busy, onSelect, onOpen, onManage, choice, advice, preference, onAutomatic, visible }) {
   const trigger = useRef(null);
   const dialog = useRef(null);
-  const current = models.find(model => model.filename === active);
-  const [opened, setOpened] = React.useState(false);
+  const current = models.find(model => model.filename === preference?.filename);
   const [details, setDetails] = React.useState(null);
   const inspected = models.find(model => model.filename === details);
-  const advice = useModelAdvice(opened && visible && !busy, models, active, settings, choice[0]);
-
   useEffect(() => {
     if (!visible) dialog.current?.close();
   }, [visible]);
@@ -25,7 +22,6 @@ export default function ChatModelPicker({ models, active, lastUsed, busy, onSele
   }, []);
 
   function open() {
-    setOpened(true);
     onOpen();
     const panel = dialog.current;
     const rect = trigger.current.getBoundingClientRect();
@@ -48,7 +44,7 @@ export default function ChatModelPicker({ models, active, lastUsed, busy, onSele
 
   function select(filename, recommendation) {
     dialog.current.close();
-    if (filename !== active) onSelect(filename, recommendation);
+    if (filename !== active || preference?.filename !== active) onSelect(filename, recommendation);
   }
 
   return (
@@ -56,11 +52,11 @@ export default function ChatModelPicker({ models, active, lastUsed, busy, onSele
       <button ref={trigger} type="button" className="chat-model-trigger" disabled={busy}
         aria-haspopup="dialog" onClick={open} title={active || "Choose a chat model"}>
         {active && <span className="chat-model-dot" aria-hidden="true" />}
-        <span className="chat-model-trigger-label">{modelName(current || { filename: active })}</span>
+        <span className="chat-model-trigger-label">{preference ? (current ? modelName(current) : preference.name) : "Automatic"}</span>
         <ChevronDown size={15} aria-hidden="true" />
       </button>
       <dialog ref={dialog} className="chat-model-panel" aria-label="Choose a chat model"
-        onClose={() => { setOpened(false); setDetails(null); }}
+        onClose={() => setDetails(null)}
         onClick={event => {
           if (event.target !== dialog.current) return;
           const box = dialog.current.getBoundingClientRect();
@@ -72,6 +68,16 @@ export default function ChatModelPicker({ models, active, lastUsed, busy, onSele
         </header>
         {models.length > 0 && <ModelAdvice compact advice={advice} choice={choice} busy={busy} onLoad={select} />}
         <div className="chat-model-choices">
+          <div className="chat-choice-row">
+            <button type="button" data-choice="" aria-pressed={!preference}
+              onClick={() => { dialog.current.close(); onAutomatic(); }}>
+              <strong>Automatic</strong>
+              <small>Pick a local model that fits this computer and verify its files before loading.
+                {advice.candidate && " Recommended: " + modelName(advice.candidate)}
+                {active && preference && " Unloads the current model to check memory."}
+              </small>
+            </button>
+          </div>
           {!models.length && <p>No chat models found. Add one in Models.</p>}
           {models.map(model => {
             const loaded = active === model.filename;
@@ -79,7 +85,7 @@ export default function ChatModelPicker({ models, active, lastUsed, busy, onSele
             const label = model.eligibility?.label;
             return (
               <div key={model.filename} className="chat-choice-row">
-              <button type="button" data-choice="" data-last-used={previous || undefined} aria-pressed={loaded}
+              <button type="button" data-choice="" data-last-used={previous || undefined} aria-pressed={current === model}
                 disabled={model.missing} title={model.filename} onClick={() => select(model.filename)}>
                 <span className="chat-model-choice-title">
                   <strong>{modelName(model)}</strong>

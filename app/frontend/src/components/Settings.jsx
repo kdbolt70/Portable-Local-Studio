@@ -10,6 +10,7 @@ import {
   getLlmStatus,
   benchmarkLlm,
   getTextInventory,
+  loadingPreferences,
   startLlm,
   stopLlm,
   downloadBackend,
@@ -78,11 +79,11 @@ function SettingRow({ title, description, htmlFor, wide = false, children }) {
   );
 }
 
-function Switch({ checked, onChange, label }) {
+function Switch({ disabled, checked, onChange, label }) {
   return (
     <button
       type="button"
-      role="switch"
+      role="switch" disabled={disabled}
       aria-checked={Boolean(checked)}
       aria-label={label}
       className="settings-switch"
@@ -132,10 +133,54 @@ function Choice({ label, options, value, onSelect }) {
   );
 }
 
-function Select({ id, value, onChange, children }) {
+function LoadingSettings() {
+  const [options, setOptions] = useState(null);
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    loadingPreferences().then(setOptions).catch(err => setError(err.message));
+  }, []);
+  async function update(change) {
+    setSaving(true);
+    try {
+      setOptions(await loadingPreferences({ ...options, ...change }));
+      setError("");
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+  return <>
+    {error && <li role="alert">{error}</li>}
+    {options && <>
+      <SettingRow title="Model loading" description="Changes save immediately on this computer." htmlFor="ai-mode">
+        <Select id="ai-mode" disabled={saving} value={options.mode} onChange={e => update({ mode: e.target.value })}>
+          <option value="needed">Load when needed</option>
+          <option value="preload">Preload at startup</option>
+          <option value="manual">Manual loading</option>
+        </Select>
+      </SettingRow>
+      <SettingRow title="Remember model preferences for this computer">
+        <Switch disabled={saving} label="Remember model preferences" checked={options.remember} onChange={remember => update({ remember })} />
+      </SettingRow>
+      <SettingRow title="Use a compatible fallback model" description="Only when Automatic is selected and startup fails.">
+        <Switch disabled={saving} label="Allow fallback model" checked={options.fallback} onChange={fallback => update({ fallback })} />
+      </SettingRow>
+      <SettingRow title="Unload after inactivity" htmlFor="ai-idle">
+        <Select disabled={saving} id="ai-idle" value={options.minutes} onChange={e => update({ minutes: Number(e.target.value) })}>
+          <option value={0}>Never during the session</option>
+          {[5, 15, 30, 60].map(n => <option key={n} value={n}>{n} minutes</option>)}
+        </Select>
+      </SettingRow>
+    </>}
+  </>;
+}
+
+function Select({ disabled, id, value, onChange, children }) {
   return (
     <span className="settings-select-wrap">
-      <select id={id} className="settings-select" value={value} onChange={onChange}>
+      <select disabled={disabled} id={id} className="settings-select" value={value} onChange={onChange}>
         {children}
       </select>
       <ChevronDown size={14} className="settings-select-chevron" aria-hidden="true" />
@@ -890,6 +935,7 @@ function Settings({
         {visible && <SettingsFitPreview draft={pendingTextSettings} setDraft={setPendingTextSettings}
           running={llmStatus.ready || llmStatus.running ? llmStatus.settings?.model : null} />}
         <ul className="row-list">
+          {visible && <LoadingSettings />}
           <SettingRow
             title="System prompt"
             description="Saved with this Studio installation. Applies to new replies."

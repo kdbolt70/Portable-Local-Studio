@@ -92,3 +92,50 @@ test("a new winner, runtime or settings require a fresh user decision", async ()
       async () => ({ ...report, ...update })), /recommendation changed/);
   }
 });
+
+test("startup uses fitted order, skips restricted files and stops after one fallback", async () => {
+  const { startPreferred } = await ui;
+  const models = ["first", "experimental", "next", "last"].map(filename => ({
+    filename, eligibility: { manual: true, recommend: true },
+    catalog: { status: filename === "experimental" ? "restricted" : "testing" },
+  }));
+  const report = { startupRanking: models.map(m => m.filename), models: models.map(({ filename }) => ({
+    filename, fit: "fits", configuration: { settings },
+  })) };
+  const controller = new AbortController();
+  const attempts = [];
+  const input = { models, report, signal: controller.signal, fallback: true,
+    start: async (name, options) => {
+      attempts.push([name, options]);
+      throw Error("Out of memory");
+    } };
+  await assert.rejects(startPreferred(input), /memory/);
+  assert.deepEqual(attempts.map(([name]) => name), ["first", "next"]);
+  assert.deepEqual(attempts[1][1], { ...settings, automatic: true, modelFallback: true });
+  attempts.length = 0;
+  await assert.rejects(startPreferred({ ...input, fallback: false }));
+  await assert.rejects(startPreferred({ ...input, preference: models[2] }));
+  await assert.rejects(startPreferred({ ...input, preference: { filename: null } }), /manually/);
+  assert.deepEqual(attempts.map(([name]) => name), ["first", "next"]);
+  assert.equal(attempts[1][1].automatic, undefined);
+  controller.abort();
+  await assert.rejects(startPreferred(input), /abort/i);
+  assert.equal(attempts.length, 2);
+});
+
+test("a saved choice with uncertain fit needs review and cannot use another winner", async () => {
+  const { startPreferred } = await ui;
+  const manual = { filename: "saved.gguf", eligibility: { manual: true }, identity: "catalog" };
+  const saved = { filename: manual.filename, fit: "unknown" };
+  const request = { models: [model, manual], preference: manual, fallback: true,
+    report: { ranking: [model.filename], models: [saved, { filename: model.filename, configuration: { settings } }] },
+    signal: new AbortController().signal,
+    start: async (filename, options, verify) => ({ filename, options, verify }) };
+  await assert.rejects(startPreferred(request), /manually/);
+  saved.startupSettings = settings;
+  assert.deepEqual(await startPreferred(request), {
+    filename: manual.filename, options: { ...settings, rememberSelection: true }, verify: true,
+  });
+  manual.eligibility.warning = "Experimental";
+  await assert.rejects(startPreferred(request), /manually/);
+});

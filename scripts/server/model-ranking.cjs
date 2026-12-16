@@ -3,7 +3,7 @@ const { publicQuality } = require("./model-catalog.cjs");
 const targets = { fast: 4096, balanced: 8192, maximum: 16384 };
 
 // Only compare questions shared by text and vision models. Unknown is not zero.
-function review(model, projector) {
+function review(model, projector, { previewVerification = false } = {}) {
   const { catalog, eligibility } = model;
   if (!["general", "multimodal"].includes(catalog?.category)) return { excluded: "outside-general-chat" };
   if (!catalog.included || !["testing", "approved"].includes(catalog.status) || model.capabilities?.chat !== "verified") {
@@ -15,8 +15,15 @@ function review(model, projector) {
   if (!quality.chat || !quality.retrieval) return { excluded: "quality-floor" };
   if (projector && (!catalog.visionProjector || projector.catalog?.sha256 !== catalog.visionProjector ||
       model.capabilities.vision !== "verified" || !(quality.vision > 0))) return { excluded: "vision-review" };
-  if (!eligibility.recommend) return { excluded: "verification-required" };
-  return { quality, passed: scores.reduce((sum, n) => sum + n, 0) };
+  const rating = { quality, passed: scores.reduce((sum, n) => sum + n, 0) };
+  if (!eligibility.recommend) {
+    const pending = previewVerification && !eligibility.warning && [model, projector].filter(Boolean).every(file =>
+      ["catalog", "verified"].includes(file.identity) && file.catalog?.included &&
+      ["testing", "approved"].includes(file.catalog.status));
+    if (!pending) return { excluded: "verification-required" };
+    return { ...rating, pendingVerification: true, excluded: "verification-required" };
+  }
+  return rating;
 }
 
 // Search only settings the caller left automatic. Keep the actual preview intact.

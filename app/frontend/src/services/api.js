@@ -384,7 +384,7 @@ export async function listLlmModels() {
 export async function getTextInventory() {
   const res = await fetch("/api/llm/models");
   const data = await readJsonResponse(res, "The local server returned invalid text model data.");
-  return { models: (data.models || []).map(normalizeModel), preference: data.preference || null, storage: data.storage, catalogWarning: data.catalogWarning };
+  return { loading: data.loading, models: (data.models || []).map(normalizeModel), preference: data.preference || null, storage: data.storage, catalogWarning: data.catalogWarning };
 }
 
 export async function verifyModel(filename, signal, onProgress) {
@@ -444,8 +444,16 @@ export async function searchHuggingFaceModels(query = "", filters = [], page = 1
   };
 }
 
+export async function loadingPreferences(options) {
+  const res = await fetch("/api/llm/loading", options ? {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(options),
+  } : {});
+  return readJsonResponse(res, "Could not read AI settings.");
+}
+
 export async function startLlm(model, options = {}) {
   const res = await fetch("/api/llm/start", {
+    signal: options.signal,
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -466,6 +474,8 @@ export async function startLlm(model, options = {}) {
       performanceProfile: options.performanceProfile,
       preferredBackend: options.preferredBackend,
       automatic: options.automatic,
+      onDemand: options.onDemand,
+      modelFallback: options.modelFallback,
       rememberSelection: options.rememberSelection,
       reviewedWarning: options.reviewedWarning,
       cpuRetry: options.cpuRetry,
@@ -523,6 +533,7 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
       max_tokens: options.maxTokens,
       stream: true,
       historySession: options.historySession,
+      expectedModel: options.expectedModel,
       // New sampling parameters
       top_p: options.topP,
       top_k: options.topK,

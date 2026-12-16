@@ -16,7 +16,7 @@ const { allowLocalRequest, disabledVoiceRoute, disabledImageRoute, onlineQuery }
 const { libraryCatalog, searchLibrary, lookupSources, libraryQuestion, libraryHealth } = require("../search/library");
 const { openPdf } = require("../search/collections");
 const { personal } = require("../search/personal.cjs");
-const { choiceFor, readChoice, resolveChoice, saveChoice } = require("./model-preference.cjs");
+const { choiceFor, hostPreferences, resolveChoice } = require("./model-preference.cjs");
 const { protection, annotateInventory, checkTextFile, publishFile } = require("./model-protection.cjs");
 const { modelFiles, verifyFiles } = require("./model-integrity.cjs");
 const { eligibility, checkSelection } = require("./model-eligibility.cjs");
@@ -90,9 +90,9 @@ const LLM_BACKEND_PATHS = {
   macArm64: path.join(ROOT, "app", "llm-backend", "mac", "arm64", "llama-server"),
   macX64: path.join(ROOT, "app", "llm-backend", "mac", "x64", "llama-server"),
 };
-const modelPreference = path.resolve(LLM_MODELS, "../../Data/Studio/model-preference.json");
 // A portable installation can visit several PCs. Scope runtime tuning to the host.
 const hostKey = require("node:crypto").createHash("sha256").update(os.hostname()).digest("hex").slice(0, 16);
+const preferences = hostPreferences(path.resolve(LLM_MODELS, "../../Data/Studio"), hostKey);
 const LLM_CONFIG_DIR = path.join(ROOT, "app", "config", "machines", hostKey);
 const LLM_MODEL_SETTINGS_PATH = path.join(LLM_CONFIG_DIR, "llm-model-settings.json");
 const LLM_BENCHMARK_PATH = path.join(LLM_CONFIG_DIR, "llm-benchmarks.json");
@@ -204,6 +204,18 @@ let llmProc = null;
 let llmProcSeq = 0;
 let llmReady = false;
 let llmError = null;
+let idleTimer;
+let activeChats = 0;
+function resetIdleTimer() {
+  clearTimeout(idleTimer);
+  const minutes = preferences.options.minutes;
+  if (!minutes || !llmReady || activeChats) return;
+  const proc = llmProc;
+  const timer = idleTimer = setTimeout(() => runExclusiveLlmOperation(async () => {
+    if (timer === idleTimer && proc === llmProc && !activeChats) await killLlm();
+  }).catch(console.error), minutes * 60000);
+  timer.unref();
+}
 let llmOperationQueue = Promise.resolve();
 let speechReady = false;
 let speechError = null;
@@ -2764,8 +2776,9 @@ function pingLlmReady(expectedModel = "") {
   });
 }
 
-async function waitForLlmReady(maxAttempts = 240, expectedProc = llmProc, expectedModel = "") {
+async function waitForLlmReady(maxAttempts = 240, expectedProc = llmProc, expectedModel = "", signal) {
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    signal?.throwIfAborted();
     if (!expectedProc || llmProc !== expectedProc) throw new Error(llmError || "llama.cpp exited during startup.");
     if (await pingLlmReady(expectedModel)) {
       llmReady = true;
@@ -4128,6 +4141,7 @@ async function startLlm(settings = {}) {
       flashAttn: false, cacheTypeK: "f16", cacheTypeV: "f16", batchSize: 128, ubatchSize: 128 }]
       : buildLlmLoadProfiles(settings, backend);
     for (const profile of profiles) {
+      settings.signal?.throwIfAborted();
       try {
         await startLlmWithBackend({ ...settings, __loadProfile: profile }, backend, features);
       } catch (err) {
@@ -4258,6 +4272,8 @@ async function startLlmWithBackend(settings, backend, { supportsThinking, isMult
     model: filename,
     threads: Math.max(1, Math.min(64, Number(settings.threads) || llmSettings.threads)),
     ...effective,
+    modelFallback: settings.modelFallback === true,
+    cpuRetry: settings.cpuRetry === true,
     backendMode: backend.mode,
     backendBinary: path.basename(backend.path),
     loadProfile: loadProfile.name || "requested",
@@ -4395,7 +4411,7 @@ async function startLlmWithBackend(settings, backend, { supportsThinking, isMult
     console.log("  [llm] exited with code", code, `(process ${procSeq})`);
   });
 
-  await waitForLlmReady(backend.key === "cpu" ? 720 : 360, proc, filename);
+  await waitForLlmReady(backend.key === "cpu" ? 720 : 360, proc, filename, settings.signal);
 }
 
 async function startBackend(settings = {}) {
@@ -5823,7 +5839,7 @@ function json(res, code, obj) {
 // ── HTTP Server ───────────────────────────────────────────────────────────────
 let verifyingModel = false;
 const modelOperations = new Set([
-  "verify-model", "fit",
+  "verify-model", "fit", "loading",
   "models", "openvino-models", "start", "benchmark", "restart-backend", "transcribe", "speak",
   "download-model", "download-openvino-model", "import-model", "move-model", "delete-model",
 ]);
@@ -6068,8 +6084,8 @@ const server = http.createServer(async (req, res) => {
       if (model.isProjector) continue;
       model.files = modelFiles(model, models, catalog);
     }
-    const preference = resolveChoice(readChoice(modelPreference), models);
-    return json(res, 200, { models, preference, storage: textStorage(LLM_MODELS, models), catalogWarning: policy.warning });
+    const preference = resolveChoice(preferences.choice, models);
+    return json(res, 200, { models, preference, loading: preferences.options, storage: textStorage(LLM_MODELS, models), catalogWarning: policy.warning });
   }
 
   if (req.url === "/api/llm/verify-model" && req.method === "POST") {
@@ -6124,14 +6140,39 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  if (req.url === "/api/llm/loading") {
+    if (req.method === "POST") {
+      const body = await readJsonBody(req, res);
+      if (!body) return;
+      let warning;
+      if (body.activeModel) {
+        if (!llmReady || llmSettings.model !== body.activeModel) return json(res, 409, { error: "Model changed. Refresh and retry." });
+        warning = preferences.select(getLlmFeatures(body.activeModel, {}).choice);
+      } else {
+        warning = body.automatic === true ? preferences.select(null) : preferences.configure(body);
+      }
+      if (warning) return json(res, 500, { error: warning });
+      resetIdleTimer();
+    }
+    return json(res, 200, preferences.options);
+  }
+
   if (req.url === "/api/llm/start" && req.method === "POST") {
     const body = await readJsonBody(req, res);
     if (!body) return;
     try {
       return await runExclusiveLlmOperation(async () => {
-        const choice = await startLlm(body);
+        if (res.destroyed) return;
+        if (activeChats || (body.onDemand && getActiveHeavyRuntime())) {
+          return json(res, 409, { error: "Another model is active. Check the model selector and retry." });
+        }
+        const controller = new AbortController();
+        res.once("close", () => controller.abort());
+        const choice = await startLlm({ ...body, signal: controller.signal });
+        if (res.destroyed) return killLlm();
+        resetIdleTimer();
         const warning = body.rememberSelection === true && llmReady && !res.destroyed
-          ? saveChoice(modelPreference, choice) : "";
+          ? preferences.select(choice) : "";
         return json(res, 200, { ok: true, ready: llmReady, port: PORT_LLM, settings: llmSettings, warning });
       });
     } catch (err) {
@@ -6147,9 +6188,9 @@ const server = http.createServer(async (req, res) => {
       const model = llmReady ? llmSettings.model : null;
       await killLlm();
       if (model && req.url.endsWith("?manual=1")) {
-        const choice = readChoice(modelPreference);
+        const choice = preferences.choice;
         if (choice && resolveChoice(choice, modelInventory(loadCatalog(LLM_MODELS)).models)?.filename === model) {
-          return saveChoice(modelPreference, { ...choice, unloaded: true });
+          return preferences.select({ ...choice, unloaded: true });
         }
       }
       return "";
@@ -6472,6 +6513,7 @@ async function retryLowerContext() {
   };
   
   await runExclusiveLlmOperation(() => startLlm(newSettings));
+  resetIdleTimer();
 }
 
 function getMessageText(content) {
@@ -6871,6 +6913,15 @@ async function benchmarkLlmModel(settings = {}) {
       catch (err) { return historyError(res, err); }
     }
     if (!llmReady) return json(res, 409, { ok: false, error: "Load a text model before sending a message." });
+    if (body.expectedModel && body.expectedModel !== llmSettings.model) {
+      return json(res, 409, { error: "The loaded model changed. Check the selector and retry." });
+    }
+    activeChats++;
+    resetIdleTimer();
+    res.once("close", () => {
+      activeChats--;
+      resetIdleTimer();
+    });
     await doLlmChat(req, res, body);
     return;
   }

@@ -49,4 +49,35 @@ function saveChoice(file, choice) {
   }
 }
 
-module.exports = { choiceFor, readChoice, resolveChoice, saveChoice };
+function loadingOptions(input = {}) {
+  return {
+    mode: ["manual", "preload"].includes(input?.mode) ? input.mode : "needed",
+    remember: input?.remember !== false,
+    fallback: input?.fallback !== false,
+    minutes: [5, 15, 30, 60].includes(input?.minutes) ? input.minutes : 0,
+  };
+}
+
+function hostPreferences(directory, hostKey) {
+  const file = path.join(directory, hostKey, "model-preference.json");
+  const config = path.join(directory, hostKey, "loading.json");
+  let options = loadingOptions();
+  try { options = loadingOptions(JSON.parse(fs.readFileSync(config, "utf8"))); } catch {}
+  let choice = options.remember ? readChoice(file) : null;
+  return {
+    get options() { return options; },
+    get choice() { return choice; },
+    select(value) {
+      choice = value;
+      return options.remember ? saveChoice(file, value) : "";
+    },
+    configure(input) {
+      const next = loadingOptions(input);
+      const warning = saveChoice(file, next.remember ? choice : null) || saveChoice(config, next);
+      if (!warning) options = next;
+      return warning;
+    },
+  };
+}
+
+module.exports = { choiceFor, readChoice, resolveChoice, saveChoice, hostPreferences };

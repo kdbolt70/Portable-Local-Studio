@@ -108,3 +108,35 @@ export async function checkedOptions(advice, filename, fetchFit) {
   }
   return { ...expected, automatic: true };
 }
+
+// Use only the server's ranked, fitted profiles. Never promote a manual-only row.
+export async function startPreferred({ report, models, preference, fallback, start, signal }) {
+  if (report.snapshot?.activeModel) throw Error("Unload the active model and retry.");
+  if (preference) {
+    const model = models.find(item => item.filename === preference.filename);
+    const row = report.models.find(item => item.filename === preference.filename);
+    const compatible = row?.configuration?.settings || row?.startupSettings;
+    if (!model || model.eligibility?.warning || !model.eligibility?.manual || (!compatible && row?.fit !== "fits")) {
+      throw Error("Check this model's fit and load it manually in the model menu.");
+    }
+    return start(model.filename, { ...(row.fit === "fits" ? {} : compatible), rememberSelection: true },
+      model.identity === "catalog");
+  }
+  const ranking = report.startupRanking ?? report.ranking;
+  let failure;
+  for (const filename of ranking || []) {
+    const row = report.models.find(item => item.filename === filename);
+    const settings = row?.configuration?.settings || row?.startupSettings;
+    const model = models.find(item => item.filename === filename);
+    if (!settings || !model || model.eligibility?.warning || model.changed || model.missing ||
+        model.catalog?.status === "restricted" || (!model.eligibility?.recommend && !row.pendingVerification)) continue;
+    signal.throwIfAborted();
+    try {
+      return await start(filename, { ...settings, automatic: true, modelFallback: !!failure }, row.pendingVerification);
+    } catch (error) {
+      if (failure || !fallback || signal.aborted || error.code === "MODEL_ALREADY_ACTIVE") throw error;
+      failure = error;
+    }
+  }
+  throw failure || Error("No reviewed model fits. Check available memory or verify a model in Models.");
+}
