@@ -6,12 +6,12 @@ const { collectionSummary, listCollections, searchCollections, lookupDocuments, 
 // Kiwix is a separate, local-only source. Never pass its links to the web fetcher.
 const origin = "http://127.0.0.1:15421";
 
-async function readLocal(path, limit = 2_000_000) {
+async function readLocal(path, limit = 2_000_000, signal = AbortSignal.timeout(8000)) {
   const url = new URL(path, origin);
   if (url.origin !== origin) throw new Error("Invalid library URL.");
   let response;
   try {
-    response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(8000) });
+    response = await fetch(url, { redirect: "error", signal });
   } catch {
     throw new Error("Offline library unavailable. Start Kiwix and try again.");
   }
@@ -134,6 +134,45 @@ function withoutTables(html) {
   return depth ? html : result + html.slice(start);
 }
 
+// Read publisher notices before passage ranking can discard a banner. An old
+// snapshot, article about archives, or reader comment is not a status signal.
+function guideInfo(html, path) {
+  if (!html.includes("data-guide-flag")) return {};
+  const header = html.split(/<div\b[^>]*\bid="comments?-[^"]+"/i, 1)[0]
+    .replace(/<(script|style|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi, "");
+  for (const [, label] of header.matchAll(/<details\b[^>]*\bdata-guide-flag\b[^>]*>\s*<summary\b[^>]*>([\s\S]*?)<\/summary>/gi)) {
+    const match = text(label).match(/^(archived|outdated|superseded)(?: guide)?$/i);
+    if (!match) continue;
+    const referenceStatus = match[1].toLowerCase();
+    // Never fetch a suggested replacement. Only point at a separately
+    // retrieved guide from the same edition, after final source selection.
+    const link = header.match(/<a\b[^>]*\bhref="(\.\.\/\.\.\/Guide\/[^"/?#\\]+\/\d+)"[^>]*>\s*For the official iFixit\b[^<]*\bguide\b/i);
+    if (link && path) {
+      const official = new URL(link[1], origin + path).href;
+      return { referenceStatus, official };
+    }
+    return { referenceStatus };
+  }
+  return {};
+}
+
+// Keyword search normally reads only RSS. Check guide flags in small local
+// batches without fetching arbitrary links or dropping hits on a failed read.
+async function checkGuideHits(hits) {
+  const guides = hits.filter(h => h.path.startsWith("/content/" + h.book.id + "/Guide/")).slice(0, 24);
+  if (!guides.length) return;
+  const deadline = AbortSignal.timeout(2500);
+  for (let i = 0; i < guides.length; i += 4) {
+    await Promise.all(guides.slice(i, i + 4).map(async hit => {
+      try {
+        hit.referenceStatus = deadline.aborted ? "unchecked" : guideInfo(await readLocal(hit.path, 8_000_000, deadline)).referenceStatus;
+      } catch {
+        hit.referenceStatus = "unchecked";
+      }
+    }));
+  }
+}
+
 function passage(html, terms, isQA, preferLead, phrase) {
   // MediaWiki footnote numbers can be mistaken for Pepper's passage numbers.
   // Keep ordinary superscripts such as units and exponents in the evidence.
@@ -237,10 +276,14 @@ async function searchBooks(books, topic) {
     + Number(original.has(hit.path));
   if (wikis.length || title) hits.sort((a, b) => bySubject(a, b) || rank(b) - rank(a));
   // Keep search order even if pages finish out of order. Skip unreadable hits before numbering citations.
-  const results = await Promise.allSettled(hits.slice(0, 5).map(async hit => ({
-    ...hit, excerpt: passage(await readLocal(hit.path, 8_000_000), terms, hit.book.isQA,
-      overview && wikipedia(hit.book) && (named(hit) || event || !!media), wikipedia(hit.book) ? phrase : ""),
-  })));
+  const results = await Promise.allSettled(hits.slice(0, 5).map(async hit => {
+    const html = await readLocal(hit.path, 8_000_000);
+    return {
+      ...hit, ...guideInfo(html, hit.path),
+      excerpt: passage(html, terms, hit.book.isQA,
+        overview && wikipedia(hit.book) && (named(hit) || event || !!media), wikipedia(hit.book) ? phrase : ""),
+    };
+  }));
   // Mirrors can give translated pages identical titles. Prefer evidence in
   // the query's vocabulary without hard-coding a language or publisher.
   const relevance = page => (wikis.length || title ? rank(page) : 0)
@@ -269,8 +312,10 @@ async function searchBooks(books, topic) {
        (normalize(first.excerpt).includes(phrase) && !normalize(second.excerpt).includes(phrase)))) {
     pages.pop();
   }
-  return pages.map(({ book, path, title, excerpt }) => ({
-    source: { title: title + " — " + book.title, url: origin + path, provider: "kiwix", library: book.id },
+  return pages.map(({ book, path, title, excerpt, referenceStatus, official }) => ({
+    official,
+    source: { title: title + " — " + book.title, url: origin + path, provider: "kiwix", library: book.id,
+      snapshot: book.issued, referenceStatus },
     excerpt,
   }));
 }
@@ -396,8 +441,15 @@ async function searchLibrary(query, ids, { hybrid = false } = {}) {
 
 function formatPassages(passages, warnings) {
   const sources = passages.map(({ source }, i) => ({ ...source, index: i + 1 }));
+  for (const [i, passage] of passages.entries()) {
+    if (!passage.official) continue;
+    const other = sources.find(s => s.library === sources[i].library && s.url === passage.official && !s.referenceStatus);
+    if (other) sources[i].officialIndex = other.index;
+  }
   const context = passages.map(({ heading, excerpt }, i) =>
-    "[" + (i + 1) + "] " + (heading || sources[i].title) + "\n" + excerpt).join("\n\n");
+    "[" + (i + 1) + "] " + (heading || sources[i].title) +
+    (sources[i].referenceStatus ? "\nReference status: " + sources[i].referenceStatus + " (historical use only)" : "") +
+    "\n" + excerpt).join("\n\n");
   return { sources, context, warnings };
 }
 
@@ -449,12 +501,15 @@ async function libraryChat(messages, libraryIds, getMessageText, automatic = fal
     "If the question is ambiguous, ask for the missing detail instead of choosing an example. " +
     "For comparisons, attribute each fact separately. Never assume personal details. " +
     "Keep the answer useful offline. Omit external URLs and never invent page numbers. Cite each claim with its passage number, e.g. [1].";
+  const caution = sources.some(s => s.referenceStatus)
+    ? " Flag historical sources by number. Never present archived, outdated or superseded material as current guidance. If no current guidance is supplied, say so."
+    : "";
   // Add excerpts only to this inference request so later turns do not reuse stale evidence.
   const prompt = [...messages];
   if (prompt[0]?.role === "system" && typeof prompt[0].content === "string") {
-    prompt[0] = { role: "system", content: prompt[0].content + "\n\n" + instructions };
+    prompt[0] = { role: "system", content: prompt[0].content + "\n\n" + instructions + caution };
   } else {
-    prompt.unshift({ role: "system", content: instructions });
+    prompt.unshift({ role: "system", content: instructions + caution });
   }
   const last = prompt.at(-1);
   const documents = sources.every(s => s.provider === "soma");
@@ -506,8 +561,9 @@ async function lookupSources(query, ids, start = 0) {
     sources.push(...docs.value);
   } else warnings.push(docs.reason.message);
   if (web.status === "fulfilled") {
-    for (const { book, path, title, snippet } of web.value) {
-      sources.push({ title, url: origin + path, library: book.id, provider: "kiwix", articlePath: path, excerpt: snippet });
+    await checkGuideHits(web.value);
+    for (const { book, path, title, snippet, referenceStatus } of web.value) {
+      sources.push({ title, url: origin + path, library: book.id, provider: "kiwix", articlePath: path, excerpt: snippet, snapshot: book.issued, referenceStatus });
     }
   } else warnings.push(web.reason.message);
   return { sources, warnings, ...(page.next ? { next: page.next } : {}) };

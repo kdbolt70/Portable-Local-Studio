@@ -129,6 +129,15 @@ async function collectionSummary(forSearch = false) {
   return { libraries, warnings };
 }
 
+// Only expose reviewed metadata. File creation and retrieval dates do not
+// establish a publication date, replacement, or expiry.
+function referenceInfo(file) {
+  const info = {};
+  if (["archived", "outdated", "superseded"].includes(file.referenceStatus)) info.referenceStatus = file.referenceStatus;
+  if (typeof file.editionOrMetadata === "string") info.editionOrMetadata = file.editionOrMetadata.slice(0, 160);
+  return info;
+}
+
 async function listCollections(refresh = true) {
   const { entries, warnings } = await collections();
   const libraries = [];
@@ -145,8 +154,10 @@ async function listCollections(refresh = true) {
         indexed: hasCounts ? stats.lexical : undefined,
         type: m.type, description: m.description, topics: m.topics, questions: m.exampleQuestions,
         region: m.region, language: m.language,
-        files: [...files.values()].map(({ title, publisher, url, role, path, pages, bytes }) =>
-          ({ title, publisher, url, role, pages, bytes, filename: path.split("/")[1] })),
+        files: [...files.values()].map(file => ({
+          title: file.title, publisher: file.publisher, url: file.url, role: file.role,
+          pages: file.pages, bytes: file.bytes, filename: file.path.split("/")[1], ...referenceInfo(file),
+        })),
       });
     } catch {
       warnings.push("Missing or changed PDF in " + m.name + ".");
@@ -195,7 +206,7 @@ async function lookupDocuments(query, ids, warnings) {
       }
       grouped.set(file.url, {
         provider: "soma", library: "soma:" + entry.manifest.id, url: file.url,
-        title: file.title, passages: [],
+        title: file.title, passages: [], ...referenceInfo(file),
       });
     }
     const source = grouped.get(file.url);
@@ -301,7 +312,7 @@ async function searchCollections(query, ids, warnings, { hybrid = false, timeout
       const primary = (before + "\n" + after).trim();
       passages.push({
         heading: "Document: " + file.title + "\nPublisher: " + file.publisher + "\nCollection: " + manifest.name,
-        source: { provider: "soma", library: "soma:" + id, url: file.url,
+        source: { ...referenceInfo(file), provider: "soma", library: "soma:" + id, url: file.url,
           title: file.title + " — " + file.publisher + " · " + manifest.name },
         excerpt: extra && !primary.includes(extra) ? primary + "\n...\n" + extra : primary,
       });

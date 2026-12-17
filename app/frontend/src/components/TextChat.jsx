@@ -22,6 +22,7 @@ import ChatModelPicker from "./ChatModelPicker";
 import { modelName, historyForModel, switchWarnings, loadSelection } from "../services/chatModels";
 import LibraryPicker from "./LibraryPicker";
 import LibraryStatus from "./LibraryStatus";
+import { referenceDate, referenceLabel } from "../services/library";
 import { answerSource, expandCitations, retryQuestion } from "../services/answerSource";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import "katex/dist/katex.min.css";
@@ -1459,6 +1460,17 @@ function TextChat({
                             {message.libraryWarnings.map((warning, i) => <div key={i}>{warning}</div>)}
                           </div>
                         )}
+                        {message.role === "assistant" && Array.isArray(message.webSources) && message.webSources.some(referenceLabel) && (
+                          <div role="status" className="library-warning">
+                            <strong>Check for updated guidance before acting.</strong>
+                            {message.webSources.map((source, i) => referenceLabel(source) && (
+                              <div key={i}>
+                                [{source.index || i + 1}] {referenceLabel(source)} &middot; {source.title}
+                                {source.officialIndex && <span> &mdash; See the official guide in [{source.officialIndex}].</span>}
+                              </div>
+                            ))}
+                          </div>
+                        )}
                         {(hasDisplayContent || message.error) && (
                           <div className={`chat-bubble ${message.error ? "error" : ""}`}>
                             {Array.isArray(displayContent) ? (
@@ -1486,7 +1498,9 @@ function TextChat({
                             </div>
                             {message.webSources.map((source, sourceIndex) => (
                               <a key={`${source.url}-${sourceIndex}`} href={source.url} target="_blank" rel="noreferrer">
-                                [{source.index || sourceIndex + 1}] {source.title || source.url}
+                                [{source.index || sourceIndex + 1}] {referenceLabel(source) && <strong>{referenceLabel(source)} &middot; </strong>}
+                                {source.title || source.url}
+                                {referenceDate(source) && <span> &middot; {referenceDate(source)}</span>}
                               </a>
                             ))}
                             {evidence.current.has(message.webSources) && (

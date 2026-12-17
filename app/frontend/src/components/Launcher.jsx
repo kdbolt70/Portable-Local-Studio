@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { categoryOf, featuredSources, homeDetail, homePrompts } from "../services/library";
+import { referenceLabel, categoryOf, featuredSources, homeDetail, homePrompts } from "../services/library";
 import { House, Droplets, Zap, Refrigerator, ClipboardList, Globe, FolderOpen, ArrowRight, ArrowUp, FileText, Library, LoaderCircle, MessageSquareText, Search } from "lucide-react";
 import { brand } from "../branding";
 import { features } from "../features";
@@ -10,7 +10,8 @@ export function SourceRow({ source, onOpen, selected, children, processing = fal
   return <a className="source-row" href={source.location || source.url} target="_blank" rel="noreferrer"
     aria-current={selected || undefined} onClick={() => onOpen(source)}>
     <Icon aria-hidden="true" />
-    {children || <span>{source.title}<small>{source.excerpt || source.detail}</small></span>}
+    {children || <span>{referenceLabel(source) && <strong>{referenceLabel(source)} &middot; </strong>}
+      {source.title}<small>{source.excerpt || source.detail}</small></span>}
     <ArrowRight aria-label="Open original in new tab" />
   </a>;
 }

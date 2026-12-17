@@ -389,3 +389,53 @@ test("both chat clients send hybrid only on explicit opt-in", async t => {
   }
   assert.deepEqual(modes,[undefined,true,undefined,undefined,true,undefined]);
 });
+
+test("publisher flags survive passage selection and appear in chat and keyword results", async t => {
+  const {libraryChat} = require("../search/library");
+  const {referenceLabel, referenceDate, librarySource} = await import("../../app/frontend/src/services/library.js");
+  const flag = label => '<details data-guide-flag><summary class="flagTitle">\n' + label + '\n</summary></details>';
+  let banner = flag("Archived Guide");
+  t.mock.method(global, "fetch", async url => {
+    if (url.pathname.startsWith("/catalog")) return new Response(feed.replace("<entry>", "<entry><dc:issued>2026-12-10</dc:issued>"));
+    if (url.pathname === "/search") return new Response(item("/content/wiki/Guide/Screen/42", "Screen"));
+    if (banner === null) throw Error("Cannot read guide");
+    return new Response(banner + "<main><p>The screen assembly is described in this archived guide for the display.</p>" +
+      '<div id="comments-step-1">' + flag("Outdated") + "</div></main>");
+  });
+  const ask = () => libraryChat([{role:"user", content:"Screen"}], ["wiki"], x=>x);
+  const chat = await ask();
+  assert.match(chat.messages[0].content, /historical sources/);
+  assert.match(chat.libraryContext, /\[1\] Screen.*Reference status: archived.*screen assembly/s);
+  assert.equal(referenceLabel(chat.webSources[0]), "Archived");
+  assert.equal(referenceDate(chat.webSources[0]), "Snapshot 2026-12-10");
+  const lookup = async () => (await lookupSources("Screen", ["wiki"])).sources[0];
+  banner = flag("Outdated");
+  const source = librarySource({ id:"wiki", title:"Wiki" }, null, await lookup());
+  assert.equal(referenceLabel(source), "Outdated");
+  banner = "<script>" + flag("Archived Guide") + "</script>";
+  const plain = await ask();
+  assert.equal(referenceLabel(plain.webSources[0]), "");
+  assert.doesNotMatch(plain.messages[0].content, /historical sources/);
+  banner = null;
+  assert.equal(referenceLabel(await lookup()), "Guide status unavailable");
+});
+
+test("archived guides can point only to independently supplied alternatives", async t => {
+  let href = "../../Guide/Screen/2";
+  t.mock.method(global,"fetch",async url => {
+    if (url.pathname.startsWith("/catalog")) return new Response(feed);
+    if (url.pathname === "/search") return new Response(item("/content/wiki/Guide/Screen/1","Screen") +
+      item("/content/wiki/Guide/Screen/2","Screen"));
+    assert.match(url.pathname,/\/Guide\/Screen\/[12]$/);
+    return new Response(url.pathname.endsWith("/1")
+      ? '<details data-guide-flag><summary>Archived Guide</summary></details>' +
+        '<p><a href="' + href + '">For the official iFixit guide, follow this link</a>. This screen article has been archived.</p>'
+      : '<p>This screen guide describes replacement of the complete display assembly.</p>');
+  });
+  const lookup = async () => (await searchLibrary("Screen", ["wiki"])).sources;
+  const sources = await lookup();
+  assert.equal(sources.find(s => s.referenceStatus).officialIndex, sources.find(s => !s.referenceStatus).index);
+  for (href of ["../../Guide/Screen/3", "https://example.org/Guide/Screen/2"]) {
+    assert.ok((await lookup()).every(s => !s.officialIndex));
+  }
+});

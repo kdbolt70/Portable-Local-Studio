@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Check, ChevronRight, ExternalLink, FolderOpen, Globe, RefreshCw, Search, X } from "lucide-react";
 import { SourceRow } from "./Launcher";
 import { useLibraryNavigation, useLibraryProvider } from "./useLibrary";
-import { statusLabel, categories, categoryOf, count, highlightTerms, librarySource, ordered, plainQuery, searchRows, siteDetails } from "../services/library";
+import { referenceLabel, statusLabel, categories, categoryOf, count, highlightTerms, librarySource, ordered, plainQuery, searchRows, siteDetails } from "../services/library";
 import "../styles/library.css";
 
 function Highlight({ text, pattern }) {
@@ -32,7 +32,7 @@ function Result({ manage, source, pattern, view, patch, open }) {
     <SourceRow source={source} selected={view.selected === source.id} onOpen={open}
       processing={source.document?.status === "queued"}>
       <span>
-        <strong><Highlight text={source.title} pattern={pattern} /></strong>
+        <strong>{referenceLabel(source) && referenceLabel(source) + " \u00b7 "}<Highlight text={source.title} pattern={pattern} /></strong>
         <small><Highlight text={source.detail} pattern={pattern} /></small>
         {source.excerpt && <span className="result-excerpt"><Highlight text={source.excerpt} pattern={pattern} /></span>}
       </span>

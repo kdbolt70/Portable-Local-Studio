@@ -59,6 +59,23 @@ export function siteDetails(book) {
     book.issued && "Snapshot " + book.issued, !book.searchable && "Browse only"].filter(Boolean).join(" · ");
 }
 
+export function referenceLabel(source) {
+  if (source?.provider !== "kiwix" && source?.provider !== "soma") return "";
+  switch (source.referenceStatus) {
+    case "archived": return "Archived";
+    case "superseded": return "Superseded";
+    case "outdated": return "Outdated";
+    case "unchecked": return "Guide status unavailable";
+    default: return "";
+  }
+}
+
+export function referenceDate(source) {
+  if (source?.provider === "kiwix" && source.snapshot) return "Snapshot " + source.snapshot;
+  if (source?.provider === "soma" && source.editionOrMetadata) return "Source metadata: " + source.editionOrMetadata;
+  return "";
+}
+
 export function librarySource(book, file, hit, query = "") {
   if (book.provider === "personal") {
     return { ...hit, id: file.url, url: file.url, title: file.filename, provider: "personal",
@@ -70,11 +87,13 @@ export function librarySource(book, file, hit, query = "") {
   const url = file?.url || hit?.url || "http://127.0.0.1:15421/content/" + book.id + "/";
   const matchedText = hit && plainQuery(query);
   const location = matchedText ? url + (pdf ? "#search=" : "#:~:text=") + encodeURIComponent(matchedText) : url;
-  const detail = pdf ? ["PDF", file.publisher, book.title, file.filename,
+  const info = pdf ? { provider: "soma", referenceStatus: file.referenceStatus, editionOrMetadata: file.editionOrMetadata }
+    : { provider: "kiwix", referenceStatus: hit?.referenceStatus, snapshot: book.issued };
+  const detail = pdf ? ["PDF", file.publisher, referenceDate(info), book.title, file.filename,
     (file.role === "resources" || !book.searchable) && "View only"] :
-    hit ? [book.title, book.issued] : [siteDetails(book)];
+    hit ? [book.title, referenceDate(info)] : [siteDetails(book)];
   return {
-    id: url, provider: pdf ? "soma" : "kiwix", type: pdf ? "pdf" : hit ? "article" : "website",
+    id: url, ...info, type: pdf ? "pdf" : hit ? "article" : "website",
     library: book.id, title: file?.title || hit?.title || book.title, url, location,
     matchedText, articlePath: hit?.articlePath, passages: hit?.passages,
     excerpt: hit?.excerpt, detail: detail.filter(Boolean).join(" · "),

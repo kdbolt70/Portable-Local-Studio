@@ -280,3 +280,29 @@ test("a named document suppresses unrelated suggestions but a comparison keeps b
   assert.match(both.libraryContext,/Evidence.*Train times/s);
   assert.equal((await ask("Timetable?")).webSources.length,2);
 });
+
+test("approved PDF status and edition reach browse, lookup and chat without interpreting creation dates", async t => {
+  const m = await fixture(t);
+  const {referenceLabel, librarySource} = await import("../../app/frontend/src/services/library.js");
+  const pathName = path.join(m.projects[0].root, "../collection.json");
+  const data = JSON.parse(await fs.readFile(pathName,"utf8"));
+  const file = data.documents[0];
+  file.editionOrMetadata = "PDF created 1998-01-01";
+  async function approve() {
+    const raw = JSON.stringify(data);
+    await fs.writeFile(pathName,raw);
+    await fs.writeFile(process.env.PEPPER_COLLECTION_HASHES, JSON.stringify({guide:hash(raw)}));
+  }
+  await approve();
+  assert.equal(referenceLabel((await searchLibrary("Water",["soma:guide"])).sources[0]), "");
+  file.referenceStatus = "superseded";
+  await approve();
+  const [book] = (await libraryCatalog("soma")).libraries;
+  const row = librarySource(book,book.files[0]);
+  assert.equal(referenceLabel(row), "Superseded");
+  assert.match(row.detail, /PDF created 1998-01-01/);
+  assert.equal(referenceLabel((await lookupSources("Water",["soma:guide"])).sources[0]), "Superseded");
+  const reply = await libraryChat([{role:"user",content:"Water"}],["soma:guide"],x=>x);
+  assert.match(reply.libraryContext, /Reference status: superseded/);
+  assert.equal(referenceLabel(reply.webSources[0]), "Superseded");
+});
