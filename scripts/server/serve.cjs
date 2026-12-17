@@ -6629,7 +6629,7 @@ async function augmentChat(messages, body) {
     // Enforce local-only retrieval for API clients too. Never retry a library failure on the web.
     if (body.useWeb || body.use_web) throw new Error("Choose Library or Web for this message.");
     if (messages.at(-1)?.role !== "user") throw new Error("Library search requires a user question.");
-    return libraryChat(messages, body.libraryIds, getMessageText, automatic);
+    return libraryChat(messages, body.libraryIds, getMessageText, automatic, { hybrid: body.hybridSearch === true });
   }
   if (body.useWeb !== true && body.use_web !== true) {
     return { messages, webSources: [], webContext: "" };

@@ -351,7 +351,24 @@ function libraryQuestion(messages, text) {
   return topic ? current + " " + topic.slice(0, 300) : current;
 }
 
-async function searchLibrary(query, ids) {
+// When a user names one document, a second, loosely related result can
+// cause a model to attribute instructions to the wrong document. Preserve
+// each selected collection and keep both candidates for compound questions.
+function focusDocuments(question, documents) {
+  if (documents.length < 2) return documents;
+  const groups = Map.groupBy(documents, p => p.source.library);
+  if (groups.size === 1 && /\b(and|both|compare|versus|vs|contrast|differences?)\b/i.test(question)) return documents;
+  const terms = new Set(auto.words(chatTopic(question).terms.join(" ")));
+  return [...groups.values()].flatMap(group => {
+    const matches = group.filter(p => {
+      const title = p.source.title.split(" \u2014 ")[0];
+      return auto.words(title).filter(w => terms.has(w)).length >= 2;
+    });
+    return matches.length ? matches : group;
+  });
+}
+
+async function searchLibrary(query, ids, { hybrid = false } = {}) {
   if (!Array.isArray(ids) || !ids.length) throw new Error("Select at least one library.");
   if (ids.some(id => typeof id !== "string")) throw new Error("Invalid library selection.");
   const unique = [...new Set(ids)];
@@ -362,7 +379,7 @@ async function searchLibrary(query, ids) {
   if (!question) throw new Error("Enter a topic to search.");
   const warnings = [];
   const [documents, websites] = await Promise.all([
-    projects.length ? searchCollections(question, projects, warnings) : [],
+    projects.length ? searchCollections(question, projects, warnings, { hybrid }) : [],
     sites.length ? searchWebsites(question, sites, warnings).catch(error => {
       warnings.push(error.message);
       return [];
@@ -371,7 +388,7 @@ async function searchLibrary(query, ids) {
   const personalHits = mine.length ? await personal.lookup(question, mine, true).catch(() => {
     throw Error("Personal sources unavailable. Check the selection and document processing status.");
   }) : [];
-  const passages = [...documents, ...personalHits, ...websites];
+  const passages = [...focusDocuments(question, documents), ...personalHits, ...websites];
   if (!passages.length && warnings.length) throw new Error(warnings.join(" "));
   if (!passages.length) throw new Error("No usable passages found in the selected libraries. Try fewer keywords or another collection.");
   return formatPassages(passages, warnings);
@@ -394,7 +411,7 @@ async function automaticSearch(question) {
   const books = auto.shortlist(terms, docs.value?.libraries || [], sites.value || []);
   const warnings = [];
   const results = await Promise.allSettled(books.map(book => {
-    if (book.provider === "soma") return searchCollections(query, [book.id.slice(5)], warnings, true);
+    if (book.provider === "soma") return searchCollections(query, [book.id.slice(5)], warnings, { timeout: 8000 });
     // Gardening Q&A often describes the initial steps under "plant" rather than "grow".
     if (/^gardening\./.test(book.id) && /^how (?:do|can|should) (?:i|we) grow /i.test(query)) {
       return searchBooks([book], chatTopic(query.replace(/\bgrow\b/i, "plant")));
@@ -412,14 +429,14 @@ async function automaticSearch(question) {
   return { count, outcome: "matched", ...formatPassages(passages, warnings) };
 }
 
-async function libraryChat(messages, libraryIds, getMessageText, automatic = false) {
+async function libraryChat(messages, libraryIds, getMessageText, automatic = false, options = {}) {
   const lastContent = messages.at(-1)?.content;
   if (automatic && (getMessageText(lastContent).includes("[Attached File:") ||
       (Array.isArray(lastContent) && lastContent.some(part => part.type === "image_url")))) {
     return { messages, webSources: [], autoSources: { outcome: "skipped", count: 0 } };
   }
   const question = libraryQuestion(messages, getMessageText);
-  const result = automatic ? await automaticSearch(question) : await searchLibrary(question, libraryIds);
+  const result = automatic ? await automaticSearch(question) : await searchLibrary(question, libraryIds, options);
   const selection = automatic ? { autoSources: { outcome: result.outcome, count: result.count } } : {};
   if (automatic && !result.sources) {
     return { messages, webSources: [], ...selection, insufficientEvidence: result.refuse };
@@ -440,7 +457,15 @@ async function libraryChat(messages, libraryIds, getMessageText, automatic = fal
     prompt.unshift({ role: "system", content: instructions });
   }
   const last = prompt.at(-1);
-  const evidence = "Library passages:\n" + context + "\n\nQuestion (include bracketed citations in the answer): ";
+  const documents = sources.every(s => s.provider === "soma");
+  let reminder = "";
+  if (documents) {
+    reminder = "Answer with the shortest complete excerpt(s) that answer the question. Keep all applicable locations and conditions. " +
+      "Use separate lines with a citation for each source. If the requested information is absent, reply only that the sources do not say.\n";
+  } else if (chatTopic(question).overview) {
+    reminder = "Include key dates when given in the passage.\n";
+  }
+  const evidence = "Library passages:\n" + context + "\n\n" + reminder + "Question (include bracketed citations in the answer): ";
   prompt[prompt.length - 1] = {
     role: "user",
     content: Array.isArray(last.content)

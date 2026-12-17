@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Library, RefreshCw, X } from "lucide-react";
 
-export default function LibraryPicker({ selected, onChange, onClose, onQuestion, onRetry, mode = "manual", onMode }) {
+export default function LibraryPicker({ selected, onChange, onClose, onQuestion, onRetry, hybrid = false, onHybrid, mode = "manual", onMode }) {
   const [books, setBooks] = useState([]);
   const [warnings, setWarnings] = useState([]);
   const [error, setError] = useState("");
@@ -66,6 +66,15 @@ export default function LibraryPicker({ selected, onChange, onClose, onQuestion,
         <>
           {!books.length && !warnings.length && <span>No collections found. Check the drive and refresh.</span>}
           <div className="library-options">
+            {onHybrid && selected.some(id => id.startsWith("soma:")) && (
+              <div className="library-entry">
+                <label>
+                  <input type="checkbox" checked={hybrid} onChange={e => onHybrid(e.target.checked)} />
+                  Hybrid search for this question (advanced)
+                </label>
+                <small>Document collections use semantic search by default. Hybrid adds keyword matching and reranking. Extra models can stay in memory.</small>
+              </div>
+            )}
             {missing.length > 0 && <div role="alert" className="library-warning">
               Unavailable: {missing.map(id => books.find(book => book.id === id)?.title || id).join(", ")}
               <button type="button" onClick={() => onChange(selected.filter(id => available.includes(id)))}>

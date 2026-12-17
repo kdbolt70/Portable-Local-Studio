@@ -245,7 +245,15 @@ function evidenceLine(lines, hit, query) {
   return best;
 }
 
-async function searchCollections(query, ids, warnings, automatic = false) {
+// Let a sentence crossing the character limit finish, without appending an
+// unbounded paragraph. Keep list rows and original punctuation intact.
+function excerptEnd(text, limit) {
+  const tail = text.slice(limit, limit + 180);
+  const end = /[.!?](?=\s|$)/.exec(tail);
+  return text.slice(0, end && !/[.!?]\s*$/.test(text.slice(0, limit)) ? limit + end.index + 1 : limit);
+}
+
+async function searchCollections(query, ids, warnings, { hybrid = false, timeout } = {}) {
   const { entries } = await collections(ids);
   const passages = [];
   // Give every selected project a chance, even if another dominates the ranking.
@@ -255,22 +263,21 @@ async function searchCollections(query, ids, warnings, automatic = false) {
     const options = {
       project: [id], limit: ids.length > 2 ? 1 : 2, format: "json", full: true,
     };
-    // Keep each collection's citation budget. If SOMA cannot complete the
-    // hybrid query, retry with the same collection scope and vector search.
+    // Only an explicit hybrid request may start expansion and reranking.
+    // A failed vector query must never escalate memory use.
     let results;
-    if (automatic) {
-      // Avoid running query expansion for each project on every chat turn.
-      ({ results } = await soma("search.vector", [query], options, 8000));
-      if (!Array.isArray(results)) throw new Error("Invalid vector search results.");
-    } else {
+    if (hybrid === true) {
       try {
         ({ results } = await soma("search.hybrid", [query], options));
         if (!Array.isArray(results)) throw new Error("Invalid hybrid search results.");
       } catch {
-        ({ results } = await soma("search.vector", [query], options));
-        if (!Array.isArray(results)) throw new Error("Invalid vector search results.");
+        results = undefined;
         warnings.push("Hybrid search was unavailable for " + manifest.name + ". Used semantic search.");
       }
+    }
+    if (!results) {
+      ({ results } = await soma("search.vector", [query], options, timeout));
+      if (!Array.isArray(results)) throw new Error("Invalid vector search results.");
     }
     for (const hit of results) {
       const file = matchedFile(hit, entry);
@@ -288,12 +295,12 @@ async function searchCollections(query, ids, warnings, automatic = false) {
       // adds evidence. An ellipsis distinguishes non-contiguous excerpts.
       const nearby = Math.abs(line - location) < 5;
       const before = lines.slice(Math.max(0, location - 6), location).join("\n").slice(-350);
-      const after = lines.slice(location, location + 19).join("\n").slice(0, 1100);
+      const after = excerptEnd(lines.slice(location, location + 23).join("\n"), 1100);
       const extra = nearby ? "" : (lines.slice(Math.max(0, line - 4), line).join("\n").slice(-250) +
-        "\n" + lines.slice(line, line + 8).join("\n").slice(0, 450)).trim();
+        "\n" + excerptEnd(lines.slice(line, line + 10).join("\n"), 450)).trim();
       const primary = (before + "\n" + after).trim();
       passages.push({
-        heading: "Collection: " + manifest.name + "\nDocument: " + file.title + "\nPublisher: " + file.publisher,
+        heading: "Document: " + file.title + "\nPublisher: " + file.publisher + "\nCollection: " + manifest.name,
         source: { provider: "soma", library: "soma:" + id, url: file.url,
           title: file.title + " — " + file.publisher + " · " + manifest.name },
         excerpt: extra && !primary.includes(extra) ? primary + "\n...\n" + extra : primary,

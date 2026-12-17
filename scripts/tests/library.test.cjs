@@ -52,6 +52,12 @@ test("answer labels count distinct valid citations and keep unknown history, Web
   const data = {content:"One [1] again [1] and [9]",webSources:[{provider:"kiwix",index:1},{provider:"soma",index:2}]};
   assert.equal(expandCitations("See [1, 2] and [1,2](url)"),"See [1][2] and [1,2](url)");
   assert.match(answer({}, {...data,content:"One [1, 2, 9] again [2]"}).label,/2 cited/);
+  assert.match(answer({}, {...data,content:"Uncited assertion."}).warning,/No passages/);
+  assert.equal(answer({}, {...data,content:"Which model?"}).warning,undefined);
+  assert.match(answer({}, data).warning,/citation/);
+  assert.match(answer({}, {...data,content:"See page 42 [1]."}).warning,/Page numbers/);
+  assert.equal(answer({}, {...data,content:"Supported [1, 2]."}).warning,undefined);
+  assert.equal(answer({general:true},{content:"Page 2 [4]"}).warning,undefined);
   assert.match(answer({selectionCount:3},data).label,/3 searched · 2 supplied · 1 cited/);
   assert.match(answer({selectionCount:3},{...data,libraryWarnings:["failed"]}).label,/3 selected/);
   assert.equal(retryQuestion({role:"user",content:"Question?\n[Attached File: private] hidden"}),"Question?");
@@ -364,4 +370,22 @@ test("a follow-up can recover the original article without carrying assistant cl
   assert.ok(patterns.includes("example mission"));
   assert.ok(patterns.every(q=>!q.includes("unsupported")));
   assert.match(result.libraryContext,/Commander Doe/);
+});
+
+test("both chat clients send hybrid only on explicit opt-in", async t => {
+  const {chatWithLlm,streamChatWithLlm} = await import("../../app/frontend/src/services/api.js");
+  const modes = [];
+  t.mock.method(global,"fetch",async (url,opts)=>{
+    assert.equal(url,"/api/llm/chat");
+    const body = JSON.parse(opts.body);
+    modes.push(body.hybridSearch);
+    return body.stream ? new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n')
+      : Response.json({choices:[{message:{content:"ok"}}]});
+  });
+  for (const client of [chatWithLlm,streamChatWithLlm]) {
+    for (const hybridSearch of [undefined,true,false]) {
+      await client([{role:"user",content:"question"}], {libraryIds:["soma:guide"],hybridSearch});
+    }
+  }
+  assert.deepEqual(modes,[undefined,true,undefined,undefined,true,undefined]);
 });

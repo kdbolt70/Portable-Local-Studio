@@ -197,6 +197,8 @@ function TextChat({
   }, []);
   const [showLibrary, setShowLibrary] = useState(false);
   const [libraryIds, setLibraryIds] = useState([]);
+  const [hybridSearch, setHybridSearch] = useState(false);
+  useEffect(() => { setHybridSearch(false); }, [activeConversationId, home, newChat]);
   const [sourceMode, setSourceMode] = useState("automatic");
   const needsSources = !useWebSearch && sourceMode === "manual" && !libraryIds.length;
   const [retry, setRetry] = useState(null);
@@ -834,6 +836,7 @@ function TextChat({
     }
     setShowLibrary(false);
     if (repeat) setRetry(null);
+    else setHybridSearch(false);
 
     let convId = home ? null : activeConversationId;
     let isNew = false;
@@ -974,6 +977,7 @@ function TextChat({
         useWeb: online,
         webQuery,
         libraryIds: sources,
+        hybridSearch: sources.some(id => id.startsWith("soma:")) && (repeat ? repeat.hybrid : hybridSearch),
         autoSources: automatic,
         timeFilter: webTimeFilter,
         signal: controller.signal,
@@ -1230,11 +1234,12 @@ function TextChat({
         )}
         {showLibrary && (
           <LibraryPicker selected={libraryIds} onClose={() => setShowLibrary(false)}
+            hybrid={hybridSearch} onHybrid={setHybridSearch}
             mode={useWebSearch ? "off" : sourceMode}
             onMode={mode => {
               setSourceMode(mode);
               setUseWebSearch(false);
-              if (mode !== "manual") setLibraryIds([]);
+              if (mode !== "manual") { setLibraryIds([]); setHybridSearch(false); }
             }}
             onQuestion={question => {
               setInput(draft => draft.trim() ? draft + "\n" + question : question);
@@ -1242,6 +1247,7 @@ function TextChat({
             }}
             onChange={ids => {
               setLibraryIds(ids);
+              if (!ids.some(id => id.startsWith("soma:"))) setHybridSearch(false);
               if (ids.length) setUseWebSearch(false);
             }} />
         )}
@@ -1279,7 +1285,7 @@ function TextChat({
               aria-expanded={showLibrary} disabled={isBusy} onClick={() => setShowLibrary(value => !value)}
               title="Choose offline collections. Library search turns off Web.">
               <Library size={15} />
-              <span>Sources · {useWebSearch || sourceMode === "off" ? "Off" : sourceMode === "automatic" ? "Auto" : libraryIds.length || "Choose"}</span>
+              <span>Sources · {useWebSearch || sourceMode === "off" ? "Off" : sourceMode === "automatic" ? "Auto" : libraryIds.length || "Choose"}{hybridSearch && " \u00b7 Hybrid"}</span>
               <ChevronDown size={13} />
             </button>
             <button
@@ -1288,6 +1294,7 @@ function TextChat({
               onClick={() => {
                 setShowLibrary(false);
                 setLibraryIds([]);
+                setHybridSearch(false);
                 if (sourceMode === "manual") setSourceMode("off");
                 setUseWebSearch(value => !value);
               }}
@@ -1354,7 +1361,9 @@ function TextChat({
         <strong>Search Library and retry</strong>
         <p className="retry-question">{retry.question}</p>
         <p>Choose sources for this retry only. The original answer stays in the chat. Attachments from the question are excluded.</p>
-        <LibraryPicker selected={retry.ids} onChange={ids => setRetry({ ...retry, ids })}
+        <LibraryPicker selected={retry.ids} hybrid={!!retry.hybrid}
+          onHybrid={hybrid => setRetry({ ...retry, hybrid })}
+          onChange={ids => setRetry({ ...retry, ids, hybrid: retry.hybrid && ids.some(id => id.startsWith("soma:")) })}
           onClose={() => setRetry(null)}
           onRetry={status.ready && !isBusy && historySession ? () => sendMessage(retry) : undefined} />
         {!status.ready && <p role="status">Load a model to retry.</p>}
@@ -1489,6 +1498,7 @@ function TextChat({
                           </div>
                         )}
 
+                        {origin?.warning && <div role="status" className="chat-generation-warning">{origin.warning}</div>}
                         {origin && <div className="answer-source">
                           <span>{origin.label}</span>
                           {question && <button type="button" disabled={isBusy || dictating || !historySession}

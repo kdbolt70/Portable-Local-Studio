@@ -17,11 +17,18 @@ export function answerSource(message) {
     // Count each supplied reference once, ignoring invented citation IDs.
     // A citation indicates a reference, not verification of the claim.
     const valid = new Set(local.map(s => s.index));
-    const cited = new Set([...expandCitations(String(message.content)).matchAll(/\[(\d+)\]/g)]
-      .map(m => Number(m[1])).filter(index => valid.has(index)));
+    const references = [...expandCitations(String(message.content)).matchAll(/\[(\d+)\]/g)].map(m => Number(m[1]));
+    const cited = new Set(references.filter(index => valid.has(index)));
+    const warning = references.some(index => !valid.has(index))
+      ? "A citation does not match a supplied source. Check the original references."
+      : /\b(?:pages?|pp?\.)\s*#?\s*\d+/i.test(message.content)
+        ? "Page numbers are unverified. Check the original document."
+        : !references.length && message.content && !String(message.content).trim().endsWith("?")
+          ? "No passages were cited. Check the supplied sources before relying on this answer."
+          : undefined;
     const count = message.generationStats?.selectionCount;
     const scope = count && (count + (message.libraryWarnings?.length ? " selected" : " searched"));
-    return { label: [auto ? "Library answer · Auto" : "Library answer", scope, local.length + " supplied", cited.size + " cited"].filter(Boolean).join(" · ") };
+    return { warning, label: [auto ? "Library answer · Auto" : "Library answer", scope, local.length + " supplied", cited.size + " cited"].filter(Boolean).join(" · ") };
   }
   if (message.generationStats?.web || sources.length) return { label: sources.length ? "Web answer" : "Web requested · No web sources returned" };
   if (auto && auto.outcome !== "skipped") {

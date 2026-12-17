@@ -4,7 +4,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { tmpdir } = require("node:os");
 const { createHash } = require("node:crypto");
-const { libraryCatalog, searchLibrary, lookupSources } = require("../search/library");
+const { libraryCatalog, searchLibrary, lookupSources, libraryChat } = require("../search/library");
 const { openPdf } = require("../search/collections");
 
 const hash = data => createHash("sha256").update(data).digest("hex");
@@ -86,10 +86,10 @@ test("health checks approved collections with a scoped lexical query only", asyn
 test("selected projects and websites share one citation sequence and only approved PDFs open", async t => {
   const m = await fixture(t);
   const result = await searchLibrary("Water [Attached File: private]", ["wiki", "soma:guide", "soma:guide"]);
-  assert.deepEqual(m.calls.map(c => c.command), ["search.hybrid"]);
+  assert.deepEqual(m.calls.map(c => c.command), ["search.vector"]);
   assert.deepEqual(m.calls.map(c => [c.options.project, c.args]), [[["guide"], ["Water"]]]);
   assert.deepEqual(result.sources.map(s => [s.index, s.provider]), [[1, "soma"], [2, "kiwix"]]);
-  assert.match(result.context, /\[1\] Collection: Guide\nDocument: Book.*Evidence.*\[2\] Water/s);
+  assert.match(result.context, /\[1\] Document: Book\nPublisher: Press\nCollection: Guide.*Evidence.*\[2\] Water/s);
   assert.doesNotMatch(result.context, /metadata only/);
   const url = result.sources[0].url;
   assert.equal(String(await openPdf(url)), "original");
@@ -99,10 +99,28 @@ test("selected projects and websites share one citation sequence and only approv
   await assert.rejects(searchLibrary("Water", ["soma:guide"]), /changed/);
 });
 
+test("manual chat uses vector search unless hybrid is explicitly enabled for this request", async t => {
+  const m = await fixture(t);
+  const ask = options => libraryChat([{role:"user",content:"Water"}],["soma:guide"],v=>v,false,options);
+  await ask();
+  await ask({ hybrid:true });
+  await ask();
+  await ask({ hybrid:"false" });
+  assert.deepEqual(m.calls.map(c=>c.command),["search.vector","search.hybrid","search.vector","search.vector"]);
+  assert.ok(m.calls.every(c=>c.options.project.join() === "guide"));
+});
+
+test("failed vector search never starts additional hybrid models", async t => {
+  const m = await fixture(t);
+  m.hits = {};
+  await assert.rejects(searchLibrary("Water", ["soma:guide"]),/Invalid vector/);
+  assert.deepEqual(m.calls.map(c=>c.command),["search.vector"]);
+});
+
 test("hybrid search falls back to vector search within the same selected project", async t => {
   const m = await fixture(t);
   m.noHybrid = true;
-  const result = await searchLibrary("Water", ["soma:guide"]);
+  const result = await searchLibrary("Water", ["soma:guide"], { hybrid:true });
   assert.deepEqual(m.calls.map(c => c.command), ["search.hybrid", "search.vector"]);
   assert.deepEqual(m.calls[0].options, m.calls[1].options);
   assert.deepEqual(m.calls[1].options.project, ["guide"]);
@@ -113,14 +131,14 @@ test("hybrid search falls back to vector search within the same selected project
 test("an invalid hybrid response triggers fallback while an empty result does not", async t => {
   const m = await fixture(t);
   m.malformedHybrid = true;
-  const recovered = await searchLibrary("Water", ["soma:guide"]);
+  const recovered = await searchLibrary("Water", ["soma:guide"], { hybrid:true });
   assert.equal(recovered.sources.length, 1);
   assert.deepEqual(m.calls.map(c => c.command), ["search.hybrid", "search.vector"]);
 
   m.calls.length = 0;
   m.malformedHybrid = false;
   m.hits = [];
-  await assert.rejects(searchLibrary("Water", ["soma:guide"]), /No usable passages/);
+  await assert.rejects(searchLibrary("Water", ["soma:guide"], { hybrid:true }), /No usable passages/);
   assert.deepEqual(m.calls.map(c => c.command), ["search.hybrid"]);
 });
 
@@ -129,7 +147,7 @@ test("unregistered, duplicate, stale and out-of-scope results fail closed", asyn
   await assert.rejects(searchLibrary("Water", ["soma:test"]), /unavailable/);
   m.hit.virtualPath = "soma://test/book.pdf";
   await assert.rejects(searchLibrary("Water", ["soma:guide"]), /Unexpected/);
-  assert.deepEqual(m.calls.map(c => c.command), ["search.hybrid"]);
+  assert.deepEqual(m.calls.map(c => c.command), ["search.vector"]);
   m.projects.push(m.projects[0]);
   await assert.rejects(searchLibrary("Water", ["soma:guide"]), /unavailable/);
   m.projects.pop();
@@ -230,4 +248,35 @@ test("a relevant passage can be far from the SOMA hit, with semantic fallback on
   assert.match(await ask("Which flashlight battery and phone charger?"), /Spare phone/);
   assert.match(await ask("unrelated"), /Original semantic/);
   assert.doesNotMatch(await ask("unrelated [Attached File: secret] flashlight"), /Spare phone/);
+});
+
+test("a PDF condition just past the excerpt limit survives without copying the rest of the document", async t => {
+  const m = await fixture(t);
+  m.hit.body = "Heading\n" + "x".repeat(1090) + " Open only\non Mondays. " + "later content ".repeat(500);
+  const {context} = await searchLibrary("Hours",["soma:guide"]);
+  assert.match(context,/Open only\non Mondays\./);
+  assert.doesNotMatch(context,/later content/);
+});
+
+test("a named document suppresses unrelated suggestions but a comparison keeps both citations", async t => {
+  const m = await fixture(t);
+  const manifestFile = path.join(m.projects[0].root, "../collection.json");
+  const manifest = JSON.parse(await fs.readFile(manifestFile,"utf8"));
+  const data = "rail schedule";
+  await fs.writeFile(path.join(m.projects[0].root,"rail.pdf"),data);
+  manifest.documents.push({path:"documents/rail.pdf",title:"Rail timetable",publisher:"Sample",sha256:hash(data)});
+  const raw = JSON.stringify(manifest);
+  await fs.writeFile(manifestFile,raw);
+  await fs.writeFile(process.env.PEPPER_COLLECTION_HASHES,JSON.stringify({guide:hash(raw)}));
+  m.hits = [m.hit,{...m.hit,body:"Intro\nTrain times",virtualPath:"soma://guide/rail.pdf"}];
+  const ask = question => libraryChat([{role:"user",content:question}],["soma:guide"],x=>x);
+  const single = await ask("What does the rail timetable say?");
+  assert.equal(single.webSources.length,1);
+  assert.equal(single.webSources[0].index,1);
+  assert.match(single.libraryContext,/Train times/);
+  assert.doesNotMatch(single.libraryContext,/Evidence/);
+  const both = await ask("Compare the rail timetable and book.");
+  assert.deepEqual(both.webSources.map(s=>s.index),[1,2]);
+  assert.match(both.libraryContext,/Evidence.*Train times/s);
+  assert.equal((await ask("Timetable?")).webSources.length,2);
 });
