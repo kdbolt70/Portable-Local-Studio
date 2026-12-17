@@ -66,13 +66,16 @@ function chatTopic(query) {
   const request = words.join(" ").replace(/^(?:please |can you |could you |would you )+/, "");
   const overview = /^(?:(?:provide|give|write|show)(?: me| us)? )?(?:a |an )?(?:brief |short |quick |concise )?(?:overview|summary|introduction|explanation|description|outline) (?:of|on|to|about) /;
   const introduction = /^(?:briefly )?(?:summarize|describe|explain|tell (?:me|us)(?: a (?:little bit|bit|little)| something)? about|what is|what was|who is|who was) /;
-  const subject = request.replace(overview, "").replace(introduction, "")
+  const isOverview = overview.test(request) || introduction.test(request);
+  let subject = request.replace(overview, "").replace(introduction, "")
     .replace(/^(?:a|an|the) /, "");
+  // Wikipedia commonly qualifies adaptations as "Title (film)".
+  if (isOverview) subject = subject.replace(/ movie$/, " film");
   const terms = [...new Set(subject.split(" ").filter(word => word && !filler.has(word)))].slice(0, 10);
   // Keep connecting words in names. A trailing event description may differ from the title.
   const phrase = subject.split(" ").slice(0, 12).join(" ")
     .replace(/^(.+ .+) (?:conflict|incident|event)$/, "$1");
-  return { terms, phrase, overview: overview.test(request) || introduction.test(request) };
+  return { terms, phrase, overview: isOverview };
 }
 
 async function candidates(books, terms, page) {
@@ -164,6 +167,14 @@ function passage(html, terms, isQA, preferLead, phrase) {
   return paragraphs.sort((a, b) => score(b) - score(a)).slice(0, 2).join("\n").slice(0, 850);
 }
 
+// A work about an event can repeat its full name more often than the event's
+// own introduction. Check the definition, not incidental mentions further down.
+function adaptation(page) {
+  const lead = page.excerpt.split(/[.!?\n]/, 1)[0].slice(0, 240);
+  return /\((?:(?:\d{4} )?(?:film|video game)|soundtrack|pinball|theatre)\)$/i.test(page.title) ||
+    /\b(?:is|was) (?:an? |the )?[^.!?]{0,65}\b(?:film|movie|theatre show|theater show|stage play|soundtrack|video game|pinball machine|book|novel)\b/i.test(lead);
+}
+
 async function searchBooks(books, topic) {
   const { terms, phrase, overview, title } = topic;
   // Bound per-edition requests when the whole library is selected. Full-text covers all editions.
@@ -171,6 +182,8 @@ async function searchBooks(books, topic) {
   // Keep the full query for text search. A shorter suggestion prefix can find
   // both "Apollo 12" and titles that really do include the final descriptor.
   const prefix = overview ? phrase.replace(/^(.+ .+) (?:mission|disaster|expedition)$/, "$1") : phrase;
+  const event = overview && / (?:mission|disaster|expedition|incident|conflict)$/.test(terms.join(" "));
+  const media = overview && phrase.match(/^(.+) (film|theatre show|theater show|video game|soundtrack|pinball)$/);
   const numbers = overview ? terms.filter(term => /^\d+$/.test(term)) : [];
   const [full, suggestions] = await Promise.all([
     candidates(books, terms),
@@ -204,6 +217,16 @@ async function searchBooks(books, topic) {
   const hits = [...unique.values()];
   const original = new Set(full.map(hit => hit.path));
   const titleMatch = hit => title && normalize(hit.title) === title.phrase;
+  // Apply the same ordering before the five-page fetch and after extraction.
+  // An excerpt bonus must never overturn a readable exact overview match.
+  const priority = hit => {
+    if (titleMatch(hit)) return 4;
+    if (!overview || !wikipedia(hit.book)) return 0;
+    if (exact(hit)) return 3;
+    if (shorter(hit)) return 2;
+    return event && named(hit) ? 1 : 0;
+  };
+  const bySubject = (a, b) => priority(b) - priority(a);
   const conflictingNumber = hit => {
     if (numbers.length !== 1 || !wikipedia(hit.book)) return false;
     const words = normalize(hit.title).split(" ");
@@ -212,11 +235,11 @@ async function searchBooks(books, topic) {
   const rank = hit => (titleMatch(hit) ? 12 : 0) + coverage(hit) * 2 + Number(named(hit))
     + (exact(hit) || shorter(hit) ? 3 : 0) - (conflictingNumber(hit) ? 5 : 0)
     + Number(original.has(hit.path));
-  if (wikis.length || title) hits.sort((a, b) => rank(b) - rank(a));
+  if (wikis.length || title) hits.sort((a, b) => bySubject(a, b) || rank(b) - rank(a));
   // Keep search order even if pages finish out of order. Skip unreadable hits before numbering citations.
   const results = await Promise.allSettled(hits.slice(0, 5).map(async hit => ({
     ...hit, excerpt: passage(await readLocal(hit.path, 8_000_000), terms, hit.book.isQA,
-      overview && wikipedia(hit.book) && named(hit), wikipedia(hit.book) ? phrase : ""),
+      overview && wikipedia(hit.book) && (named(hit) || event || !!media), wikipedia(hit.book) ? phrase : ""),
   })));
   // Mirrors can give translated pages identical titles. Prefer evidence in
   // the query's vocabulary without hard-coding a language or publisher.
@@ -224,7 +247,15 @@ async function searchBooks(books, topic) {
     + (wikipedia(page.book) && normalize(page.excerpt).includes(phrase) ? 3 : 0)
     + terms.filter(term => page.excerpt.toLowerCase().includes(term)).length;
   const pages = results.filter(r => r.status === "fulfilled" && r.value.excerpt).map(r => r.value)
-    .sort((a, b) => relevance(b) - relevance(a)).slice(0, 2);
+    .filter(page => {
+      if (!wikipedia(page.book) || titleMatch(page)) return true;
+      if (event && adaptation(page)) return false;
+      if (!media || exact(page)) return true;
+      const subject = " " + normalize(page.title) + " ";
+      const description = normalize(page.title + " " + page.excerpt.slice(0, 240)).replace(/\btheater\b/g, "theatre");
+      return subject.includes(" " + media[1] + " ") && description.includes(media[2].replace("theater", "theatre"));
+    })
+    .sort((a, b) => bySubject(a, b) || relevance(b) - relevance(a)).slice(0, 2);
   if (!pages.length) {
     if (results.length && results.every(r => r.status === "rejected")) throw results[0].reason;
     return [];
@@ -234,7 +265,7 @@ async function searchBooks(books, topic) {
   if (second && titleMatch(first) && first.book === second.book && !titleMatch(second)) {
     pages.pop();
   } else if (overview && wikipedia(first.book) && second?.book === first.book &&
-      (exact(first) || shorter(first) || (named(first) && !original.has(second.path)) ||
+      (exact(first) || shorter(first) || media || (event && named(first)) || (named(first) && !original.has(second.path)) ||
        (normalize(first.excerpt).includes(phrase) && !normalize(second.excerpt).includes(phrase)))) {
     pages.pop();
   }
@@ -249,7 +280,7 @@ async function searchWebsites(query, ids, warnings) {
   if (!topic.terms.length) throw new Error("Enter a topic to search in the selected libraries.");
   // Keep an explicit "title: question" or a prior overview topic searchable
   // even when extra question words would exclude the named page.
-  const hint = query.match(/^([^:?!]{3,90}):\s+/)?.[1] ||
+  const hint = (!topic.overview && query.match(/^([^:?!]{3,90}):\s+/)?.[1]) ||
     query.match(/\?\s+((?:what (?:is|was)|who (?:is|was)) .+)$/i)?.[1];
   if (hint && chatTopic(hint).terms.length >= 2) topic.title = chatTopic(hint);
   const catalog = await listLibraries();

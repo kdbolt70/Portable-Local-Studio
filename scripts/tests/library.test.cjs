@@ -218,6 +218,32 @@ test("conversational overview finds a numbered article by title and uses its int
   assert.doesNotMatch(result.context, /mission patch|theatre/);
 });
 
+test("an exact subject survives both the candidate limit and repeated phrase matches", async t => {
+  t.mock.method(global, "fetch", async url => {
+    if (url.pathname.startsWith("/catalog")) return new Response(wikipediaFeed);
+    if (url.pathname === "/suggest") return Response.json([{ kind: "path", value: "Apollo 13", path: "Mission" }]);
+    if (url.pathname === "/search") return new Response(Array.from({length: 6}, (_, i) =>
+      item("/content/wikipedia_en/Other" + i, "Apollo 13 Mission Archive " + i)).join(""));
+    if (url.pathname.endsWith("/Mission")) return new Response("<p>Apollo 13 returned safely after an oxygen tank exploded.</p>");
+    return new Response("<p>The Apollo 13 mission archive contains many Apollo 13 mission photos.</p>");
+  });
+  const result = await searchLibrary("Tell me about the Apollo 13 mission", ["wikipedia_en"]);
+  assert.equal(result.sources.length, 1);
+  assert.match(result.context, /oxygen tank/);
+});
+
+test("an adaptation alone cannot supply a mission overview but its own title is valid", async t => {
+  t.mock.method(global, "fetch", async url => {
+    if (url.pathname.startsWith("/catalog")) return new Response(wikipediaFeed);
+    if (url.pathname === "/suggest") return Response.json([]);
+    if (url.pathname === "/search") return new Response(item("/content/wikipedia_en/Show", "Apollo 13: Mission Control"));
+    return new Response("<p>Apollo 13: Mission Control is an interactive theatre show about the Apollo 13 mission.</p>");
+  });
+  await assert.rejects(searchLibrary("Tell me about the Apollo 13 mission", ["wikipedia_en"]), /No usable passages/);
+  const result = await searchLibrary("Tell me about Apollo 13: Mission Control", ["wikipedia_en"]);
+  assert.match(result.context, /interactive theatre show/);
+});
+
 test("a conflicting number loses to a related title without a number", async t => {
   t.mock.method(global, "fetch", async url => {
     if (url.pathname.startsWith("/catalog")) return new Response(wikipediaFeed);
