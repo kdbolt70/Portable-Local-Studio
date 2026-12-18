@@ -47,19 +47,19 @@ test("answer labels count distinct valid citations and keep unknown history, Web
   const answer = (stats,extra={}) => answerSource({role:"assistant",generationStats:{status:"complete",...stats},...extra});
   assert.match(answer({}).label,/No sources recorded/);
   assert.equal(answer({general:true}).retry,true);
-  assert.match(answer({web:true}).label,/No web sources/);
+  assert.match(answer({web:true}).detail,/No web sources/);
   assert.equal(answer({status:"streaming"}),null);
   const data = {content:"One [1] again [1] and [9]",webSources:[{provider:"kiwix",index:1},{provider:"soma",index:2}]};
   assert.equal(expandCitations("See [1, 2] and [1,2](url)"),"See [1][2] and [1,2](url)");
-  assert.match(answer({}, {...data,content:"One [1, 2, 9] again [2]"}).label,/2 cited/);
-  assert.match(answer({}, {...data,content:"Uncited assertion."}).warning,/No passages/);
-  assert.equal(answer({}, {...data,content:"Which model?"}).warning,undefined);
-  assert.match(answer({}, data).warning,/citation/);
-  assert.match(answer({}, {...data,content:"See page 42 [1]."}).warning,/Page numbers/);
-  assert.equal(answer({}, {...data,content:"Supported [1, 2]."}).warning,undefined);
-  assert.equal(answer({general:true},{content:"Page 2 [4]"}).warning,undefined);
-  assert.match(answer({selectionCount:3},data).label,/3 searched · 2 supplied · 1 cited/);
-  assert.match(answer({selectionCount:3},{...data,libraryWarnings:["failed"]}).label,/3 selected/);
+  assert.match(answer({}, {...data,content:"One [1, 2, 9] again [2]"}).detail,/2 cited/);
+  assert.match(answer({}, {...data,content:"Uncited assertion."}).notes[0],/no passages/);
+  assert.deepEqual(answer({}, {...data,content:"Which model?"}).notes,[]);
+  assert.match(answer({}, data).notes[0],/matches \[9\]/);
+  assert.match(answer({}, {...data,content:"See page 42 [1]."}).notes[0],/page numbers/);
+  assert.equal(answer({}, {...data,content:"Supported [1, 2]."}).kind,"cited");
+  assert.equal(answer({general:true},{content:"Page 2 [4]"}).kind,"general");
+  assert.match(answer({selectionCount:3},data).detail,/3 searched \u00b7 2 supplied \u00b7 1 cited/);
+  assert.match(answer({selectionCount:3},{...data,libraryWarnings:["failed"]}).detail,/3 selected/);
   assert.equal(retryQuestion({role:"user",content:"Question?\n[Attached File: private] hidden"}),"Question?");
   assert.equal(retryQuestion({role:"user",content:[{type:"text",text:"Draft"},{type:"image_url"}]}),"Draft");
   assert.equal(retryQuestion({role:"assistant",content:"wrong"}),"");
@@ -438,4 +438,29 @@ test("archived guides can point only to independently supplied alternatives", as
   for (href of ["../../Guide/Screen/3", "https://example.org/Guide/Screen/2"]) {
     assert.ok((await lookup()).every(s => !s.officialIndex));
   }
+});
+
+test("evidence summary combines warnings and distinguishes abstentions from citations", async () => {
+  const {answerSource} = await import("../../app/frontend/src/services/answerSource.js");
+  const source = {provider:"kiwix",index:1,title:"Guide"};
+  const reply = (content, extra={}) => answerSource({role:"assistant",content,webSources:[source],...extra});
+  const limited = reply("Page 4 [9, 9] and [1]", {
+    libraryWarnings:["Index unavailable", "Index unavailable"],
+    webSources:[source,{...source,index:2,referenceStatus:"archived",officialIndex:1}],
+  });
+  assert.equal(limited.kind,"limited");
+  assert.equal(limited.retry,true);
+  assert.equal(limited.notes.length,4);
+  assert.match(limited.notes[3],/Archived.*official guide in \[1\]/);
+  assert.match(reply("The provided passages do not specify a date [1].").notes[0],/missing information/);
+  assert.equal(reply("The sources do not say.").notes.length,1);
+  assert.match(reply("See [1](url) and `x[1]`").detail,/0 cited/);
+  assert.equal(reply("One [1]").retry,false);
+  assert.equal(reply("One [1]",{error:true}),null);
+  const mode = stats => reply("Text",{webSources:[], generationStats:{status:"complete", ...stats}});
+  assert.equal(mode({library:true}).kind,"limited");
+  assert.equal(mode({autoSources:{outcome:"matched"}}).kind,"limited");
+  assert.equal(mode({general:true,attachment:true,autoSources:{outcome:"skipped"}}).kind,"attachment");
+  assert.equal(mode({web:true}).kind,"limited");
+  assert.equal(mode({general:true,autoSources:{outcome:"unavailable",withheld:true}}).kind,"withheld");
 });

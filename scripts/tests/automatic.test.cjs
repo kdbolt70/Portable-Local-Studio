@@ -78,7 +78,8 @@ test("streaming preserves Auto metadata without references and labels the fallba
   const reply = await streamChatWithLlm([], {autoSources:true});
   assert.deepEqual(reply.autoSources, meta);
   const message = { role: "assistant", generationStats: { status: "complete", autoSources: reply.autoSources } };
-  assert.match(answerSource(message).label, /General knowledge.*No matching local references/);
+  assert.equal(answerSource(message).label, "General knowledge");
+  assert.equal(answerSource(message).detail, "No matching local references");
   message.generationStats.autoSources.withheld = true;
-  assert.doesNotMatch(answerSource(message).label, /General knowledge/);
+  assert.equal(answerSource(message).label, "Unable to verify");
 });

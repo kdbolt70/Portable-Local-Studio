@@ -184,8 +184,18 @@ html[data-theme="dark-dracula"] { --md-sys-color-on-surface-variant: #b4bde0; }
 .library-health[data-state="ready"]::before { background: #39a67b; }
 .library-health[data-state="limited"]::before { background: #d49420; }
 .library-health[data-state="unavailable"]::before { background: var(--md-sys-color-error); }
-.answer-source { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin: 12px 0 4px;
-  font-size: .8rem; color: var(--md-sys-color-on-surface-variant); }
+.answer-source { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; max-width: 100%; box-sizing: border-box;
+  font-size: .82rem; line-height: 1.5; color: var(--md-sys-color-on-surface-variant); overflow-wrap: anywhere; }
+.answer-source > div { min-width: 0; }
+.evidence-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
+.evidence-heading strong { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.answer-source[data-state="cited"] strong { color: var(--md-sys-color-primary); }
+.answer-source:is([data-state="limited"], [data-state="withheld"]) {
+  border-left: 3px solid #d49420; padding: 4px 10px; color: var(--md-sys-color-on-surface); }
+.answer-source[data-state="withheld"] { border-color: var(--md-sys-color-error); }
+.answer-source[data-state="withheld"] strong { color: var(--md-sys-color-error); }
+.evidence-note { margin-top: 3px; }
+.answer-source button:disabled { opacity: .6; cursor: default; }
 .answer-source button, .library-dialog footer button { color: var(--md-sys-color-primary); font-weight: 500; }
 .library-health:hover, .answer-source button:hover, .library-dialog footer button:hover { background: var(--md-sys-color-surface-variant); }
 .library-dialog {

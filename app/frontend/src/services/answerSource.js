@@ -1,3 +1,5 @@
+import { referenceLabel } from "./library.js";
+
 // Some local models group references. Give each number its own link and
 // let the caller check it against the references for this particular reply.
 export function expandCitations(text) {
@@ -10,35 +12,55 @@ export function expandCitations(text) {
 export function answerSource(message) {
   if (message.role !== "assistant" || message.error ||
       (message.generationStats && message.generationStats.status !== "complete")) return null;
-  const sources = message.webSources || [];
-  const auto = message.generationStats?.autoSources;
-  const local = sources.filter(s => ["soma","kiwix","personal"].includes(s.provider));
+  const stats = message.generationStats || {};
+  const sources = Array.isArray(message.webSources) ? message.webSources : [];
+  const auto = stats.autoSources;
+  const local = sources.filter(s => ["soma", "kiwix", "personal"].includes(s.provider));
+  const notes = [...new Set(Array.isArray(message.libraryWarnings) ? message.libraryWarnings : [])];
+  const reason = auto?.outcome === "unavailable" ? "Library search incomplete" : "No matching local references";
+  if (auto?.withheld) return { kind: "withheld", label: "Unable to verify", detail: reason, retry: true };
+
   if (local.length) {
-    // Count each supplied reference once, ignoring invented citation IDs.
-    // A citation indicates a reference, not verification of the claim.
+    // Ignore code samples and Markdown links. A reference number only tells
+    // us which source the model cited, never whether it supports the claim.
+    const prose = String(message.content || "").replace(/```[\s\S]*?(?:```|$)|`[^`\n]*`|\[\d+(?:\s*,\s*\d+)*\]\([^)]*\)/g, " ");
     const valid = new Set(local.map(s => s.index));
-    const references = [...expandCitations(String(message.content)).matchAll(/\[(\d+)\]/g)].map(m => Number(m[1]));
+    const references = [...expandCitations(prose).matchAll(/\[(\d+)\]/g)].map(m => Number(m[1]));
     const cited = new Set(references.filter(index => valid.has(index)));
-    const warning = references.some(index => !valid.has(index))
-      ? "A citation does not match a supplied source. Check the original references."
-      : /\b(?:pages?|pp?\.)\s*#?\s*\d+/i.test(message.content)
-        ? "Page numbers are unverified. Check the original document."
-        : !references.length && message.content && !String(message.content).trim().endsWith("?")
-          ? "No passages were cited. Check the supplied sources before relying on this answer."
-          : undefined;
-    const count = message.generationStats?.selectionCount;
+    const invalid = [...new Set(references.filter(index => !valid.has(index)))];
+    if (invalid.length) notes.push("No supplied source matches " + invalid.map(n => "[" + n + "]").join(", ") + ".");
+    if (/\b(?:pages?|pp?\.)\s*#?\s*\d+/i.test(prose)) notes.push("Check page numbers in the original document.");
+    // A cited passage can still be an explicit admission of missing information.
+    const missing = /\b(?:sources?|passages?|documents?|provided (?:text|material|information))\s+(?:do(?:es)? not|do(?:es)?n['\u2019]t)\s+(?:say|specify|provide|mention|contain|include|state|identify|indicate)\b/i.test(prose);
+    if (missing) notes.push("The reply reports missing information. Try another source.");
+    else if (!references.length && !prose.trim().endsWith("?")) notes.push("The reply cites no passages. Check the sources below.");
+    for (const source of local) {
+      const status = referenceLabel(source);
+      if (!status) continue;
+      const alternative = source.officialIndex && local.find(s => s.index === source.officialIndex && !referenceLabel(s));
+      notes.push("[" + source.index + "] " + status + " \u00b7 " + source.title +
+        (alternative ? ". See the official guide in [" + alternative.index + "]." : ". Check for updated guidance before acting."));
+    }
+    const limited = !!notes.length || !cited.size;
+    const count = stats.selectionCount;
     const scope = count && (count + (message.libraryWarnings?.length ? " selected" : " searched"));
-    return { warning, label: [auto ? "Library answer · Auto" : "Library answer", scope, local.length + " supplied", cited.size + " cited"].filter(Boolean).join(" · ") };
+    return {
+      kind: limited ? "limited" : "cited",
+      label: limited ? "Limited evidence" : "Library sources cited",
+      detail: [auto && "Auto", scope, local.length + " supplied", cited.size + " cited"].filter(Boolean).join(" \u00b7 "),
+      notes, retry: limited,
+    };
   }
-  if (message.generationStats?.web || sources.length) return { label: sources.length ? "Web answer" : "Web requested · No web sources returned" };
-  if (auto && auto.outcome !== "skipped") {
-    const reason = auto.outcome === "unavailable" ? "Library search incomplete" : "No matching local references";
-    return { label: (auto.withheld ? "Auto" : "General knowledge") + " · " + reason, retry: true };
+  if (stats.web || sources.length) return sources.length
+    ? { kind: "web", label: "Web sources supplied" }
+    : { kind: "limited", label: "Limited evidence", detail: "No web sources returned", retry: true };
+  if (auto && ["miss", "unavailable"].includes(auto.outcome)) {
+    return { kind: "general", label: "General knowledge", detail: reason, retry: true };
   }
-  if (message.generationStats?.library) return { label: "Library requested · No sources returned" };
-  if (!message.generationStats?.general) return { label: "No sources recorded", retry: true };
-  return { label: (message.generationStats.attachment ? "Chat with attachments" : "General knowledge") +
-    " · No Library search", retry: true };
+  if (stats.library || auto?.outcome === "matched") return { kind: "limited", label: "Limited evidence", detail: "No Library sources returned", notes, retry: true };
+  if (!stats.general) return { kind: "unknown", label: "No sources recorded", retry: true };
+  return { kind: stats.attachment ? "attachment" : "general",
+    label: stats.attachment ? "Chat with attachments" : "General knowledge", detail: "No Library search", retry: true };
 }
 
 // Old transcripts store extracted document text inline with the question.

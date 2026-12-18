@@ -1,3 +1,4 @@
+import EvidenceStatus from "./EvidenceStatus";
 import Launcher from "./Launcher";
 import { brand } from "../branding";
 import { features } from "../features";
@@ -1454,23 +1455,9 @@ function TextChat({
                             isComplete={!message.generationStats || message.generationStats.status === "complete"}
                           />
                         )}
-                        {message.role === "assistant" && Array.isArray(message.libraryWarnings) && message.libraryWarnings.length > 0 && (
-                          <div role="status" className="library-warning">
-                            <strong>{message.generationStats?.autoSources ? "Automatic search notes" : "Only some selected sources were available."}</strong>
-                            {message.libraryWarnings.map((warning, i) => <div key={i}>{warning}</div>)}
-                          </div>
-                        )}
-                        {message.role === "assistant" && Array.isArray(message.webSources) && message.webSources.some(referenceLabel) && (
-                          <div role="status" className="library-warning">
-                            <strong>Check for updated guidance before acting.</strong>
-                            {message.webSources.map((source, i) => referenceLabel(source) && (
-                              <div key={i}>
-                                [{source.index || i + 1}] {referenceLabel(source)} &middot; {source.title}
-                                {source.officialIndex && <span> &mdash; See the official guide in [{source.officialIndex}].</span>}
-                              </div>
-                            ))}
-                          </div>
-                        )}
+                        {origin && <EvidenceStatus origin={origin}
+                          disabled={isBusy || dictating || !historySession}
+                          onRetry={question ? () => setRetry({ question, index, answer: message, ids: [...libraryIds] }) : undefined} />}
                         {(hasDisplayContent || message.error) && (
                           <div className={`chat-bubble ${message.error ? "error" : ""}`}>
                             {Array.isArray(displayContent) ? (
@@ -1506,20 +1493,13 @@ function TextChat({
                             {evidence.current.has(message.webSources) && (
                               <details className="chat-evidence">
                                 <summary>Passages sent to the model</summary>
+                                <p>Compare each claim with its numbered passage. A citation alone cannot confirm accuracy.</p>
                                 <div>{evidence.current.get(message.webSources)}</div>
                               </details>
                             )}
                           </div>
                         )}
 
-                        {origin?.warning && <div role="status" className="chat-generation-warning">{origin.warning}</div>}
-                        {origin && <div className="answer-source">
-                          <span>{origin.label}</span>
-                          {question && <button type="button" disabled={isBusy || dictating || !historySession}
-                            onClick={() => setRetry({ question, index, answer: message, ids: [...libraryIds] })}>
-                            <Library size={14} />Search Library and retry
-                          </button>}
-                        </div>}
                         {message.role === "assistant" && message.generationStats && !message.error && (
                           <>
                             {message.generationStats.truncated && (
