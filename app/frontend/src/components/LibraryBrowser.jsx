@@ -9,6 +9,7 @@ import DiscoveryControls from "./DiscoveryControls";
 import { openSource } from "../services/reader";
 import { bookmark, matchesFilters, restoreSaved } from "../services/discovery";
 
+import {saveBookmarks} from "../services/pdfBookmarks";
 const savedKey = "pepper.savedSources";
 function readSaved() {
   try {
@@ -138,6 +139,7 @@ export default function LibraryBrowser({ visible, lookup, onOpen, ask, historyCo
     if (op === "create") navigate({ category: "curated", book: id });
     if (op === "delete") {
       updateSaved(saved.filter(r=>r.url!==doc.url));
+      if (!saveBookmarks(doc.url,{marks:new Map()})) setSaveError(true);
       window.dispatchEvent(new CustomEvent("personal-removed", { detail: doc.url }));
     }
   };

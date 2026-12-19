@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ListTree, GalleryVertical, Search, ChevronUp, ChevronDown, X } from "lucide-react";
+import { ListTree, GalleryVertical, Search, ChevronUp, ChevronDown, X, Bookmark } from "lucide-react";
+import PdfBookmarks from "./PdfBookmarks";
 import { findPattern, scanPages, outlinePage } from "../services/pdfSearch";
 
 const empty = {pages:new Map(),hits:[],count:0,checked:0,empty:0,unreadable:0};
@@ -91,7 +92,7 @@ export function usePdfNavigation(pdf, term, surface, go) {
     results,active,pending,select,move,outline};
 }
 
-export function PdfTools({nav,count}) {
+export function PdfTools({nav,count,bookmarks,current}) {
   const {panel,setPanel,outline,results,active} = nav;
   const scanning = nav.query.trim() && results.checked<count;
   const feedback = !nav.query.trim() ? "" : results.count ? (active.index+1)+" of "+results.count :
@@ -106,7 +107,16 @@ export function PdfTools({nav,count}) {
         <GalleryVertical size={16}/>Thumbnails</button>
       <button aria-pressed={nav.finding} onClick={nav.focusFind} title="Find in PDF (Ctrl+F)">
         <Search size={16}/>Find</button>
+      <button aria-pressed={panel==="Bookmarks"} onClick={()=>toggle("Bookmarks")}>
+        Bookmarks{bookmarks.marks.size>0 && " ("+bookmarks.marks.size+")"}</button>
+      <button className="pdf-pin" disabled={!current} aria-pressed={bookmarks.marks.has(current)}
+        title={bookmarks.marks.has(current) ? "Remove bookmark" : "Bookmark this page"}
+        aria-label="Bookmark this page"
+        onClick={()=>bookmarks.change(current,bookmarks.marks.has(current) ? null : "")}>
+        <Bookmark size={17} fill={bookmarks.marks.has(current) ? "currentColor" : "none"}/>
+      </button>
     </nav>
+    {bookmarks.error && <small role="alert">Unable to access saved pages. Check browser storage.</small>}
     {nav.finding && <div className="pdf-find" role="search">
       <div className="pdf-query">
         <input ref={nav.input} type="search" aria-label="Find in PDF" placeholder="Find in PDF" maxLength={500}
@@ -185,7 +195,7 @@ function WindowList({count,selected,height,render}) {
   </div>;
 }
 
-export function PdfPanel({nav,pdf,current,rotation,go}) {
+export function PdfPanel({nav,pdf,current,rotation,go,bookmarks}) {
   const [error,setError]=useState(false);
   const {panel,outline,results,active}=nav;
   if (!panel) return null;
@@ -202,6 +212,7 @@ export function PdfPanel({nav,pdf,current,rotation,go}) {
   return <aside className="pdf-panel" aria-label={panel}>
     <div className="pdf-heading"><strong>{panel}</strong>
       <button onClick={()=>nav.setPanel("")} aria-label="Close navigation"><X size={16}/></button></div>
+    {panel==="Bookmarks" && <PdfBookmarks bookmarks={bookmarks} current={current} jump={page=>jump(()=>go(page))}/>}
     {panel==="Contents" && <div className="pdf-outline">
       {error && <p role="alert">This destination is unavailable.</p>}
       <Contents items={outline} open={follow}/>

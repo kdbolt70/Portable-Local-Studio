@@ -23,6 +23,23 @@
   background: var(--md-sys-color-background); border-radius: 10px; font: inherit; color: inherit;
 }
 .pdf-find label { cursor: pointer; }
+.pdf-tools nav .pdf-pin { margin-left: auto; }
+.pdf-bookmarks { overflow: auto; padding: 4px 12px; font-size: .88rem; }
+.pdf-bookmarks small { display: block; margin: 6px 0; color: var(--md-sys-color-on-surface-variant); }
+.pdf-bookmarks input[type=checkbox] { margin-right: 6px; accent-color: var(--action); }
+.pdf-bookmarks > div, .pdf-bookmarks form { border-top: 1px solid var(--border-color); padding: 6px 0; }
+.pdf-bookmarks > div { display: flex; align-items: center; }
+.pdf-bookmarks > div button:first-child { flex: 1; display: block; overflow-wrap: anywhere; text-align: left; }
+.pdf-bookmarks strong { display: block; margin-bottom: 3px; }
+.pdf-bookmarks > button, .pdf-bookmarks button[aria-current=page] { color: var(--accent); background: var(--selected); }
+.pdf-bookmarks > button { width: 100%; margin-bottom: 10px; }
+.pdf-bookmarks form input {
+  width: 100%; display: block; color: inherit; font: inherit; padding: 8px; margin: 6px 0;
+  border-radius: 8px; border: 1px solid var(--border-color); background: var(--md-sys-color-background);
+}
+@media (max-width: 760px) {
+  .reader-body:has(.reader-chat:not([hidden])) .pdf-tools { display: none; }
+}
 .pdf-find input { accent-color: var(--action); }
 .pdf-find [role=status] { color: var(--md-sys-color-on-surface-variant); font-variant-numeric: tabular-nums; }
 .pdf-panel {

@@ -6,6 +6,7 @@ import worker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { referenceLabel } from "../services/library";
 import { canAskPdf } from "../services/readerChat";
 import ReaderChat from "./ReaderChat";
+import {useBookmarks} from "./PdfBookmarks";
 import { readerFormat, pageLayout, atOffset, rasterScale } from "../services/reader";
 import "../styles/reader.css";
 import { usePdfNavigation, PdfTools, PdfPanel } from "./PdfNavigation";
@@ -112,6 +113,10 @@ function Viewport({ doc, title, term, fullscreen, toggleFullscreen, source, chat
   const layout = useMemo(()=>size.width && size.height ?
     pageLayout(count,measured,size.width,size.height,rotation,zoom) : null,
     [size,rotation,zoom,measured,count]);
+  const pages = layout?.pages || [];
+  const current = layout ? pages[atOffset(pages,top+17)] : null;
+  // The first layout still points to page one until the saved jump is applied.
+  const bookmarks=useBookmarks(doc.pdf && source.url,count,previous.current ? current?.number : null);
   // Preserve the visible page and relative position when estimates change or the window resizes.
   useLayoutEffect(()=>{
     if (!layout) return;
@@ -122,13 +127,13 @@ function Viewport({ doc, title, term, fullscreen, toggleFullscreen, source, chat
       const next = layout.pages[page.number-1];
       const offset = (top+16-page.top)/page.height;
       element.scrollTop = next.top-16+offset*next.height;
+    } else if (bookmarks.resume) {
+      element.scrollTop = pages[bookmarks.resume-1].top-16;
     }
     if (layout.width!==old?.width) element.scrollLeft = (layout.width-element.clientWidth)/2;
     setTop(element.scrollTop);
     previous.current = layout;
   },[layout]);
-  const pages = layout?.pages || [];
-  const current = layout ? pages[atOffset(pages,top+17)] : null;
   const visible = layout ? pages.slice(atOffset(pages,top-250),atOffset(pages,top+size.height+250)+1) : [];
   function go(number) {
     setDraft(null);
@@ -163,9 +168,9 @@ function Viewport({ doc, title, term, fullscreen, toggleFullscreen, source, chat
     event.currentTarget.scrollTo(pan.current.x-event.clientX,pan.current.y-event.clientY);
   }
   return <div className="reader-body" onKeyDown={keyboard}>
-    {doc.pdf && <PdfTools nav={nav} count={count}/>}
+    {doc.pdf && <PdfTools nav={nav} count={count} bookmarks={bookmarks} current={current?.number}/>}
     <div className="reader-workspace">
-    {doc.pdf && current && <PdfPanel nav={nav} pdf={doc.pdf} current={current.number} rotation={rotation} go={go}/>}
+    {doc.pdf && current && <PdfPanel nav={nav} pdf={doc.pdf} current={current.number} rotation={rotation} go={go} bookmarks={bookmarks}/>}
     <div ref={surface} className="reader-surface" role="region" aria-label="Reading area"
       onPointerDown={startPan} onPointerMove={movePan} onLostPointerCapture={()=>{pan.current=null;}}
       tabIndex={0} onScroll={event=>setTop(event.currentTarget.scrollTop)}>
