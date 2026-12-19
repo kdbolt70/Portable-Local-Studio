@@ -3,15 +3,16 @@ import { referenceLabel, categoryOf, featuredSources, homeDetail, homePrompts } 
 import { House, Droplets, Zap, Refrigerator, ClipboardList, Globe, FolderOpen, ArrowRight, ArrowUp, FileText, Library, LoaderCircle, MessageSquareText, Search } from "lucide-react";
 import { brand } from "../branding";
 import { optionsFor } from "../services/discovery";
+import { readerFormat, openSource } from "../services/reader";
 
 export function SourceRow({ source, onOpen, selected, children, processing = false }) {
   const Icon = processing ? LoaderCircle : ["soma", "personal"].includes(source.provider) ? FileText : Library;
   return <a className="source-row" href={source.location || source.url} target="_blank" rel="noreferrer"
-    aria-current={selected || undefined} onClick={() => onOpen(source)}>
+    aria-current={selected || undefined} onClick={event => openSource(event, source, onOpen)}>
     <Icon aria-hidden="true" />
     {children || <span>{referenceLabel(source) && <strong>{referenceLabel(source)} &middot; </strong>}
       {source.title}<small>{source.excerpt || source.detail}</small></span>}
-    <ArrowRight aria-label="Open original in new tab" />
+    <ArrowRight aria-label={readerFormat(source) ? "Open in reader" : "Open original in new tab"} />
   </a>;
 }
 

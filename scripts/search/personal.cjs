@@ -22,6 +22,11 @@ class UserError extends Error {}
 function check(condition, message = "Invalid document or collection.") {
   if (!condition) throw new UserError(message);
 }
+function displayName(value) {
+  check(typeof value === "string" && value.length <= 180 && !/[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(value),
+    "Use a single line of up to 180 characters for the display name.");
+  return value.trim() || null;
+}
 function formatError(error) {
   return error instanceof UserError ? error.message : error.code === "ENOSPC" ?
     "Not enough space on the drive." : "Personal library unavailable. Check the drive and try again.";
@@ -67,12 +72,16 @@ function createPersonal(root, makeSoma = personalSoma) {
       await fs.mkdir(folder, { recursive: true });
       check(!(await fs.lstat(folder)).isSymbolicLink());
     }
-    withCatalog(db => db.exec("CREATE TABLE IF NOT EXISTS files (" +
+    withCatalog(db => {
+      db.exec("CREATE TABLE IF NOT EXISTS files (" +
       "id TEXT PRIMARY KEY, hash TEXT UNIQUE, filename TEXT, folder TEXT, ext TEXT, size INTEGER," +
       "added TEXT, policy TEXT, status TEXT, error TEXT DEFAULT '');" +
       "CREATE TABLE IF NOT EXISTS groups (id TEXT PRIMARY KEY,title TEXT,description TEXT);" +
       "CREATE TABLE IF NOT EXISTS membership (doc TEXT REFERENCES files(id) ON DELETE CASCADE," +
-      "collection TEXT REFERENCES groups(id) ON DELETE CASCADE, PRIMARY KEY(doc,collection));"));
+      "collection TEXT REFERENCES groups(id) ON DELETE CASCADE, PRIMARY KEY(doc,collection));");
+      if (!db.prepare("PRAGMA table_info(files)").all().some(column => column.name === "displayName"))
+        db.exec("ALTER TABLE files ADD COLUMN displayName TEXT");
+    });
     for (const name of await fs.readdir(path.join(work, "incoming"))) {
       if (!/^[a-f0-9-]{36}\.part$/.test(name)) continue;
       const partial = path.join(work, "incoming", name);
@@ -92,7 +101,7 @@ function createPersonal(root, makeSoma = personalSoma) {
   function snapshot() {
     return withCatalog(db => {
       const docs = db.prepare("SELECT * FROM files ORDER BY added DESC").all();
-      const byId = new Map(docs.map(d => [d.id, Object.assign(d, { groups: [], title: d.filename, url: fileUrl(d.id) })]));
+      const byId = new Map(docs.map(d => [d.id, Object.assign(d, { groups: [], title: d.displayName || d.filename, url: fileUrl(d.id) })]));
       for (const row of db.prepare("SELECT * FROM membership").all()) byId.get(row.doc).groups.push(row.collection);
       return { groups: db.prepare("SELECT * FROM groups ORDER BY title COLLATE NOCASE").all(), docs };
     });
@@ -130,7 +139,8 @@ function createPersonal(root, makeSoma = personalSoma) {
     for (const g of groups) add.run(id, g);
   }
 
-  async function upload(stream, { filename, folder = "", groups = [], policy }, size) {
+  async function upload(stream, { filename, displayName: name = "", folder = "", groups = [], policy }, size) {
+    const label = displayName(name);
     await ready();
     check(typeof filename === "string" && filename.length <= 255 && !/[<>:"/\\|?*\x00-\x1f]/.test(filename)
       && !/[. ]$/.test(filename) && !/^(con|prn|aux|nul|com\d|lpt\d)\./i.test(filename), "Unsupported filename.");
@@ -167,10 +177,10 @@ function createPersonal(root, makeSoma = personalSoma) {
           check(!existing.status.startsWith("delet"), "Finish removing the earlier copy first.");
           check(require("node:fs").existsSync(file(existing)), "Existing library copy missing. Check the drive before importing again.");
           assign(db, existing.id, groups, false);
-          return { id: existing.id, duplicate: existing.filename, policy: existing.policy };
+          return { id: existing.id, duplicate: existing.displayName || existing.filename, policy: existing.policy };
         }
-        db.prepare("INSERT INTO files(id,hash,filename,folder,ext,size,added,policy,status) VALUES(?,?,?,?,?,?,?,?,?)")
-          .run(id, digest, filename, folder, ext, size, new Date().toISOString(), policy, status);
+        db.prepare("INSERT INTO files(id,hash,filename,folder,ext,size,added,policy,status,displayName) VALUES(?,?,?,?,?,?,?,?,?,?)")
+          .run(id, digest, filename, folder, ext, size, new Date().toISOString(), policy, status, label);
         assign(db, id, groups, false);
         // Atomic publication on the same drive after a complete streamed copy.
         require("node:fs").renameSync(temp, file({id, policy, ext}));
@@ -206,7 +216,12 @@ function createPersonal(root, makeSoma = personalSoma) {
       } else {
         const doc = db.prepare("SELECT * FROM files WHERE id=?").get(id);
         check(doc, "This document is no longer available.");
-        if (op === "delete") {
+        if (op === "rename") {
+          check(!doc.status.startsWith("delet"), "This document is being removed.");
+          const label = displayName(title);
+          db.prepare("UPDATE files SET displayName=? WHERE id=?").run(label, id);
+          return { id, title: label || doc.filename };
+        } else if (op === "delete") {
           db.prepare("UPDATE files SET status='deleting' WHERE id=?").run(id);
         } else if (op === "retry" && ["failed","partial"].includes(doc.status)) {
           const now = new Date();
@@ -346,7 +361,7 @@ function createPersonal(root, makeSoma = personalSoma) {
       if (seen.has(doc.id) || indexed.get(relative(doc))?.source_hash !== doc.hash) continue;
       seen.add(doc.id);
       const source = { provider: "personal", library: ids.find(id => id === all || doc.groups.includes(id)),
-        title: doc.filename, url: doc.url };
+        title: doc.title, url: doc.url };
       let excerpt = hit.snippet;
       if (ai && doc.ext === "pdf" && expansionBudget >= 2000) {
         const passage = soma.passage?.(doc, query);
@@ -356,7 +371,7 @@ function createPersonal(root, makeSoma = personalSoma) {
           expansionBudget -= excerpt.length;
         }
       }
-      results.push(ai ? { source, heading: "Personal document: " + doc.filename, excerpt } :
+      results.push(ai ? { source, heading: "Personal document: " + doc.title, excerpt } :
         { ...source, excerpt, passages: [{ excerpt, line: hit.line }] });
       if (results.length === limit) break;
     }

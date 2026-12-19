@@ -183,6 +183,9 @@
 .personal-dialog .personal-inline { flex-wrap: wrap; }
 .personal-list { max-height: 24vh; overflow: auto; }
 .personal-file { padding: 7px 0; border-bottom: 1px solid var(--border-color); }
+.personal-file .personal-field { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.personal-file .personal-field input { min-width: 0; }
+.personal-dialog :is(strong,small) { overflow-wrap: anywhere; }
 .personal-drop { border: 1px dashed var(--accent); border-radius: 14px; display: grid; justify-items: center; padding: 18px; }
 .personal-drop button { font-size: 1rem; }
 @media (max-width: 480px) {

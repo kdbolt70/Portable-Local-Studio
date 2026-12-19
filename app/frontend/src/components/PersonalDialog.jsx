@@ -37,6 +37,8 @@ export function PersonalDialog({ initial, catalog, close, refresh, complete }) {
   const group = initial.group;
   const [mode, setMode] = useState(initial.mode);
   const [name, setName] = useState(group?.title || "");
+  const [displayName, setDisplayName] = useState(doc?.displayName || "");
+  const [uploadNames, setUploadNames] = useState(new Map());
   const [description, setDescription] = useState(group?.description || "");
   const [items, setItems] = useState(initial.items || []);
   const [policy, setPolicy] = useState("stored");
@@ -49,13 +51,19 @@ export function PersonalDialog({ initial, catalog, close, refresh, complete }) {
   const inventory = catalog.libraries[0]?.files || [];
   const total = items.reduce((sum, f) => sum + f.size, 0);
   const title = { menu: "Add content", review: "Add to Library", edit: "Manage collection", create: "Create collection",
-    detail: "Document details", delete: "Delete document?", removeGroup: "Delete collection?" }[mode];
+    rename: "Rename document", detail: "Document details", delete: "Delete document?", removeGroup: "Delete collection?" }[mode];
   useEffect(() => {
     const element = modal.current;
     element.showModal();
     return () => element.close();
   }, []);
-  useEffect(() => { modal.current.querySelector("h2").focus(); }, [mode]);
+  useEffect(() => {
+    if (mode === "rename") {
+      const field = modal.current.querySelector("input");
+      field.focus();
+      field.select();
+    } else modal.current.querySelector("h2").focus();
+  }, [mode]);
 
   function select(list) {
     if (!list.length) return;
@@ -67,11 +75,11 @@ export function PersonalDialog({ initial, catalog, close, refresh, complete }) {
     setError("");
     try {
       if (op === "review") {
-        complete(items, selected, policy);
+        complete(items, selected, policy, uploadNames);
         close();
         return;
       }
-      const result = await send({ op, id: group?.id || doc?.id, title: name, description,
+      const result = await send({ op, id: group?.id || doc?.id, title: op === "rename" ? displayName : name, description,
         groups: op === "assign" ? selected : undefined, docs: op === "edit" ? selected : undefined });
       if (creating) {
         setSelected([...selected, result.id]);
@@ -80,7 +88,7 @@ export function PersonalDialog({ initial, catalog, close, refresh, complete }) {
         refresh();
       } else {
         close();
-        refresh(op, result.id, doc);
+        refresh(op, result.id, op === "rename" ? { ...doc, title: result.title } : doc);
       }
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
@@ -120,13 +128,19 @@ export function PersonalDialog({ initial, catalog, close, refresh, complete }) {
     </>}
     {mode === "review" && <>
       <strong>{count(items.length, "file")} · {fileSize(total)} selected</strong>
+      <small>Give each file an optional display name. Downloads keep the original filename.</small>
       <div className="personal-list">{items.map((f, i) => <div className="personal-file" key={i}>
-        <span>{f.webkitRelativePath || f.name}<small>{fileSize(f.size)} · {compatibility(f, catalog.formats)}</small></span>
+        <label className="personal-field">
+          <span>{f.webkitRelativePath || f.name}<small>{fileSize(f.size)} · {compatibility(f, catalog.formats)}</small></span>
+          <input aria-label={"Display name for " + (f.webkitRelativePath || f.name)}
+            placeholder="Display name (optional)" maxLength={180} value={uploadNames.get(f) || ""}
+            onChange={e=>setUploadNames(new Map(uploadNames).set(f,e.target.value))}/>
+        </label>
         <button aria-label={"Remove " + f.name} onClick={() => setItems(items.filter((_, j) => i !== j))}><X size={16} /></button>
       </div>)}</div>
       {total >= catalog.free && <p role="alert">Not enough room. Remove some files to continue.</p>}
       <small>Originals will be copied to the drive. {fileSize(catalog.free)} free. Processing needs extra space.
-        Identical files keep their current access. Unsupported files will be skipped.</small>
+        Identical files keep their current name and access. Unsupported files will be skipped.</small>
       {memberships}
       <section><h3>Document access</h3>
         {Object.entries({ stored: "Stored only · find by name", search: "Searchable · no AI access",
@@ -144,14 +158,26 @@ export function PersonalDialog({ initial, catalog, close, refresh, complete }) {
         <h3>Documents · {selected.length} selected</h3>
         <input type="search" value={filter} aria-label="Find existing documents" placeholder="Find existing documents"
           onChange={e => setFilter(e.target.value)} />
-        <Choices items={inventory.filter(d => d.filename.toLowerCase().includes(filter.toLowerCase()))}
+        <Choices items={inventory.filter(d => [d.title,d.filename].some(value=>value?.toLowerCase().includes(filter.toLowerCase())))}
           selected={selected} setSelected={setSelected} />
         <button onClick={() => setMode("removeGroup")}>Delete collection…</button>
       </>}
       {actions(group ? "Save changes" : "Create collection", mode, !name.trim())}
     </>}
+    {mode === "rename" && <>
+      <label className="personal-field">Display name
+        <input value={displayName} maxLength={180} placeholder={doc.filename}
+          onChange={e=>setDisplayName(e.target.value)}
+          onKeyDown={e=>{ if (e.key==="Enter" && !e.nativeEvent.isComposing && !busy) save("rename"); }}/>
+      </label>
+      <small>Original filename: {doc.filename}</small>
+      <small>Leave the name blank to use the original filename. The file and its access settings stay unchanged.</small>
+      {actions("Save name", "rename")}
+    </>}
     {mode === "detail" && <>
-      <strong>{doc.filename}</strong>
+      <div className="personal-inline"><strong>{doc.title}</strong>
+        <button disabled={busy} onClick={()=>setMode("rename")}>Rename</button></div>
+      {doc.displayName && <small>Original filename: {doc.filename}</small>}
       <small>{doc.folder && doc.folder + " · "}{fileSize(doc.size)} · Added {new Date(doc.added).toLocaleString()}</small>
       <p>{statusLabel[doc.status]} {doc.error}</p>
       {doc.status === "stored" && <small>File contents are excluded from search and AI.</small>}
@@ -174,14 +200,14 @@ export function PersonalDialog({ initial, catalog, close, refresh, complete }) {
   </dialog>;
 }
 
-export async function importDocuments(items, groups, policy, progress, refresh) {
+export async function importDocuments(items, groups, policy, progress, refresh, names = new Map()) {
   const messages = [];
   let added = 0;
   for (const [index, file] of items.entries()) {
     progress({ label: "Importing " + (index + 1) + " of " + items.length + " · " + file.name, messages, busy: true });
     try {
       const folder = (file.webkitRelativePath || "").split("/").slice(0,-1).join("/");
-      const result = await send(file, { filename: file.name, folder, groups, policy });
+      const result = await send(file, { filename: file.name, displayName: names.get(file) || "", folder, groups, policy });
       if (result.duplicate) messages.push(file.name + " already exists as " + result.duplicate + ". Memberships updated, access unchanged.");
       else {
         added++;

@@ -3,6 +3,7 @@ import { useState, useEffect, useRef, useCallback, useMemo, useSyncExternalStore
 import { browserPreferences, createChatStore, defaultPrompt } from "./services/chatHistory";
 import { brand } from "./branding";
 import LibraryBrowser from "./components/LibraryBrowser";
+import Reader from "./components/Reader";
 import "./styles/launcher.css";
 import Sidebar from "./components/Sidebar";
 import TopStatusBar from "./components/TopStatusBar";
@@ -84,6 +85,21 @@ function App() {
   const [newChat, setNewChat] = useState(0);
   const [lookup, setLookup] = useState(null);
   const [recentSources, setRecentSources] = useState([]);
+  const [reading, setReading] = useState(null);
+  useEffect(() => {
+    if (!reading) return;
+    const back = event => {
+      setReading(null);
+      // Leave the still-mounted Library's view and scroll position intact.
+      if (location.hash === reading.route) event.stopImmediatePropagation();
+    };
+    window.addEventListener("popstate", back, true);
+    return () => window.removeEventListener("popstate", back, true);
+  }, [reading]);
+  function closeReader() {
+    if (window.history.state?.reader === reading.key) window.history.back();
+    else setReading(null);
+  }
   const [readingHistory, setReadingHistory] = useState(false);
   const [libraryQuestion, setLibraryQuestion] = useState(null);
   const historyControls = {
@@ -103,10 +119,15 @@ function App() {
     if (query !== undefined) setLookup({ query, scope });
     setActiveTab("library");
   };
-  const rememberSource = source => {
+  const rememberSource = (source, read = false) => {
+    if (read) {
+      const key = crypto.randomUUID();
+      window.history.pushState({reader:key}, "");
+      setReading({key,source,route:location.hash});
+    }
     if (!readingHistory) return;
-    const { url, title, detail, provider, referenceStatus } = source;
-    const item = { url, title, detail, provider, referenceStatus, timestamp: Date.now() };
+    const { url, title, detail, provider, referenceStatus, type } = source;
+    const item = { url, title, detail, provider, referenceStatus, type, timestamp: Date.now() };
     setRecentSources(prev => [item, ...prev.filter(row => row.url !== item.url)].slice(0, 5));
   };
   useEffect(() => { document.title = brand.title; }, []);
@@ -843,7 +864,9 @@ function App() {
           />
         </div>
 
+        {reading && <Reader source={reading.source} close={closeReader}/>}
         <LibraryBrowser visible={activeTab === "library"} lookup={lookup} onOpen={rememberSource}
+          onRename={doc=>setRecentSources(rows=>rows.map(row=>row.url===doc.url ? {...row,title:doc.title} : row))}
           historyControls={historyControls} ask={question => {
             setLibraryQuestion(question);
             setActiveTab("home");

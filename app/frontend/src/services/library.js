@@ -78,14 +78,15 @@ export function referenceDate(source) {
 
 export function librarySource(book, file, hit, query = "") {
   if (book.provider === "personal") {
-    return { ...hit, id: file.url, url: file.url, title: file.filename, provider: "personal",
+    return { ...hit, id: file.url, url: file.url, title: file.title || file.filename, provider: "personal",
+      matchedText: file.ext==="pdf" ? plainQuery(query) : undefined,
       type: file.ext, library: book.id, document: file,
       detail: [file.ext.toUpperCase(), fileSize(file.size), statusLabel[file.status],
         file.groups.length ? count(file.groups.length, "collection") : "Unorganized"].join(" · ") };
   }
   const pdf = book.provider === "soma";
   const url = file?.url || hit?.url || "http://127.0.0.1:15421/content/" + book.id + "/";
-  const matchedText = hit && plainQuery(query);
+  const matchedText = (pdf || hit) && plainQuery(query);
   const location = matchedText ? url + (pdf ? "#search=" : "#:~:text=") + encodeURIComponent(matchedText) : url;
   const info = pdf ? { provider: "soma", referenceStatus: file.referenceStatus, editionOrMetadata: file.editionOrMetadata,
     viewOnly: file.role === "resources" || !book.searchable }

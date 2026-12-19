@@ -75,6 +75,59 @@ async function fixture(t) {
   return { root,api,adapter,add,group,calls,rows };
 }
 
+test("friendly names survive restart, preserve file identity and update search and citations", async t => {
+  const { api, adapter, root, group, add, calls } = await fixture(t);
+  const collection = await group("Cars");
+  const filename = "27_CHEV_OM_en.txt";
+  const { id } = await api.upload(Readable.from([Buffer.from("sample")]),
+    { filename, displayName: "  Tahoe handbook  ", groups:[collection], policy:"ai" }, 6);
+  await api.drain();
+  const first = (await api.list()).libraries[0].files[0];
+  assert.equal(first.title,"Tahoe handbook");
+  const before = calls.length;
+  await api.change({op:"rename",id,title:"2027 Tahoe — Owner’s Manual"});
+  const next = (await api.list()).libraries[1].files[0];
+  assert.equal(next.title,"2027 Tahoe — Owner’s Manual");
+  assert.deepEqual({...next,title:first.title,displayName:first.displayName},{...first});
+  assert.equal(calls.length,before);
+  const {searchRows} = await import("../../app/frontend/src/services/library.js");
+  const books = (await api.list()).libraries;
+  for (const query of ["2027 Tahoe","27_CHEV"]) {
+    const rows = searchRows(books,[],query,"name");
+    assert.equal(rows.sources[0].title,next.title);
+    assert.equal(rows.sources[0].url,first.url);
+  }
+  const hit = (await api.lookup("sample",[collection],true))[0];
+  assert.equal(hit.source.title,next.title);
+  assert.equal((await add("sample","stored",[],"copy.txt")).duplicate,next.title);
+  await api.drain();
+  const reopened = createPersonal(root,()=>adapter);
+  assert.equal((await reopened.list()).libraries[0].files[0].title,next.title);
+  await reopened.change({op:"rename",id,title:"  "});
+  assert.equal((await reopened.list()).libraries[0].files[0].title,filename);
+  await reopened.drain();
+});
+
+test("existing personal catalogs migrate safely and reject invalid names", async t => {
+  const {api,root,adapter,add} = await fixture(t);
+  const {id} = await add("sample");
+  await api.drain();
+  const {DatabaseSync} = require("node:sqlite");
+  const db = new DatabaseSync(path.join(root,"Data","Personal","catalog.sqlite"));
+  db.exec("ALTER TABLE files DROP COLUMN displayName");
+  db.close();
+  const migrated = createPersonal(root,()=>adapter);
+  assert.equal((await migrated.list()).libraries[0].files[0].title,"manual.txt");
+  for (const title of ["bad\nname", "x".repeat(181), null]) {
+    await assert.rejects(migrated.change({op:"rename",id,title}),/display name/);
+  }
+  await migrated.change({op:"rename",id,title:"Reference"});
+  const doc=(await migrated.list()).libraries[0].files[0];
+  assert.equal(doc.title,"Reference");
+  assert.equal(doc.policy,"stored");
+  await migrated.drain();
+});
+
 test("Home counts stored files without initializing an empty workspace or indexing", async t => {
   const { api, root, add, calls } = await fixture(t);
   assert.equal(await api.documentCount(), 0);
