@@ -2,8 +2,7 @@ import { useEffect, useState } from "react";
 import { referenceLabel, categoryOf, featuredSources, homeDetail, homePrompts } from "../services/library";
 import { House, Droplets, Zap, Refrigerator, ClipboardList, Globe, FolderOpen, ArrowRight, ArrowUp, FileText, Library, LoaderCircle, MessageSquareText, Search } from "lucide-react";
 import { brand } from "../branding";
-import { features } from "../features";
-import { chatTitle } from "./Sidebar";
+import { optionsFor } from "../services/discovery";
 
 export function SourceRow({ source, onOpen, selected, children, processing = false }) {
   const Icon = processing ? LoaderCircle : ["soma", "personal"].includes(source.provider) ? FileText : Library;
@@ -39,7 +38,8 @@ function Discovery({ openLibrary, search, suggest }) {
         if (!response.ok) throw Error();
         return response.json();
       })
-      .then(({ libraries, partial }) => setCatalog({ cards: featuredSources(libraries), partial }))
+      .then(({ libraries, partial }) => setCatalog({ cards: featuredSources(libraries), partial,
+        subjects: optionsFor(libraries.filter(b=>b.provider !== "personal")).subject.slice(0,4) }))
       .catch(() => {
         if (!controller.signal.aborted) setCatalog({ cards: [], partial: true });
       });
@@ -52,6 +52,10 @@ function Discovery({ openLibrary, search, suggest }) {
         <h2 id="explore-title">Explore your library</h2>
         <LibraryLink openLibrary={openLibrary}>{catalog && !cards.length ? "Open Library" : "View all"} <ArrowRight size={15} aria-hidden="true" /></LibraryLink>
       </header>
+      {!!catalog?.subjects?.length && <div className="home-prompts"><div>
+        {catalog.subjects.map(subject=><button key={subject} type="button"
+          onClick={()=>openLibrary("",{filters:{subject}})}>{subject}</button>)}
+      </div></div>}
       {cards.length > 0 && <div className="home-cards">
         {cards.map(book => {
           const category = categoryOf(book);
@@ -78,11 +82,8 @@ function Discovery({ openLibrary, search, suggest }) {
 }
 
 export default function Launcher({ suggest, composer, search, setSearch, draft, setDraft, openLibrary,
-  conversations, resume, recentSources, rememberSource, dictating }) {
-  const recent = features.homeRecents
-    ? [...recentSources, ...conversations.filter(chat => chat.messages?.length)]
-      .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp)).slice(0, 5)
-    : [];
+  recentSources, rememberSource, clearReadingHistory, dictating }) {
+  const recent = recentSources;
   return <div className="launcher-scroll">
     <div className="launcher">
       <h1>What would you like to do?</h1>
@@ -106,19 +107,14 @@ export default function Launcher({ suggest, composer, search, setSearch, draft, 
           <button className="lookup-submit" disabled={!draft.trim()} aria-label="Search local sources"><ArrowUp size={19} /></button>
         </div>
       </form> : composer}
-      <Discovery openLibrary={openLibrary} search={search} suggest={suggest} />
-      {recent.length > 0 && <section>
-        <h2>Continue where you left off</h2>
+      {recent.length > 0 && <section className="home-discovery">
+        <header><h2>Continue reading</h2>
+          <button type="button" className="reading-clear" onClick={clearReadingHistory}>Clear history</button></header>
         <div className="source-list">
-          {recent.map(item => item.url
-            ? <SourceRow key={item.url} source={item} onOpen={rememberSource} />
-            : <button type="button" className="source-row" title={chatTitle(item)} key={item.id} onClick={() => resume(item.id)}>
-              <MessageSquareText aria-hidden="true" />
-              <span>{chatTitle(item)}<small>Chat</small></span>
-              <ArrowRight aria-hidden="true" />
-            </button>)}
+          {recent.map(item => <SourceRow key={item.url} source={item} onOpen={rememberSource} />)}
         </div>
       </section>}
+      <Discovery openLibrary={openLibrary} search={search} suggest={suggest} />
     </div>
   </div>;
 }

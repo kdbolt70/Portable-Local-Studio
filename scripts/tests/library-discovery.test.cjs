@@ -1,6 +1,37 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const helpers = import("../../app/frontend/src/services/library.js");
+const discovery = import("../../app/frontend/src/services/discovery.js");
+
+test("subjects overlap without duplicating files and filters match a single record", async ()=>{
+  const {optionsFor,matchesFilters} = await discovery;
+  const guide = {title:"Generator repair",publisher:"Agency",editionOrMetadata:"2021 edition"};
+  const b = {provider:"soma",type:"curated",title:"Technical",region:"US",files:[
+    guide, {publisher:"Other",editionOrMetadata:"PDF created 2025-01-01"}]};
+  const options = optionsFor([b]);
+  assert.deepEqual(options.subject,["Home & Repair","Power & Electronics"]);
+  assert.deepEqual(options.year,["2021"]);
+  assert.ok(matchesFilters(b,guide,{publisher:"Agency",region:"US",year:"2021",origin:"Included",format:"PDF"}));
+  assert.ok(!b.files.some(f=>matchesFilters(b,f,{publisher:"Other",year:"2021"})));
+});
+
+test("saved records resolve live metadata and never replay arbitrary stored links", async ()=>{
+  const {bookmark,restoreSaved} = await discovery;
+  const {librarySource} = await helpers;
+  const file = {title:"Poster",role:"resources",pages:2,url:"/pdf/1"};
+  const b = {id:"soma:example",type:"curated",provider:"soma",title:"Example",searchable:true,files:[file]};
+  const source = librarySource(b,file,{excerpt:"private"},"search term");
+  const saved = bookmark(source);
+  assert.deepEqual(saved,{url:file.url,library:b.id});
+  assert.match(source.detail,/2 pages/);
+  assert.equal(restoreSaved([saved],[b])[0].viewOnly,true);
+  assert.deepEqual(restoreSaved([saved],[]),[]);
+  const site = {id:"wiki",title:"Encyclopedia",provider:"kiwix"};
+  const article = {title:"Topic",library:"wiki",provider:"kiwix",articlePath:"/content/wiki/topic",
+    url:"http://127.0.0.1:15421/content/wiki/topic"};
+  assert.equal(restoreSaved([bookmark(article)],[site])[0].title,"Topic");
+  assert.deepEqual(restoreSaved([{...article,url:"https://example.com"}],[site]),[]);
+});
 const { listLibraries, lookupSources } = require("../search/library");
 
 const book = { id: "soma:manuals", title: "Home maintenance", provider: "soma", type: "curated", searchable: true,

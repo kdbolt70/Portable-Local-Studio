@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { categoryOf } from "../services/library";
 
-const initial = { category: "all", book: null, query: "", draft: "", order: "name",
+const initial = { category: "all", book: null, query: "", draft: "", order: "name", filters: {}, saved: false,
   selected: "", limits: {}, expanded: {}, top: 0 };
 
 export function useLibraryNavigation(lookup, visible) {
@@ -73,7 +73,8 @@ export function useLibraryNavigation(lookup, visible) {
       return navigate(view.browse || { category: view.category, book: view.book });
     }
     const browse = view.browse || { ...save(), draft: "", query: "" };
-    navigate({ category: scope.category, book: scope.book, query, draft: query, order: "relevance", browse });
+    navigate({ category: scope.category, book: scope.book, filters: scope.filters || {}, saved: !!scope.saved,
+      query, draft: query, order: "relevance", browse });
   }
 
   return { view, patch, navigate, submit, save, scroll,
@@ -93,7 +94,7 @@ const unavailable = {
   kiwix: "Offline websites are unavailable. Start the offline website service, then refresh.",
 };
 
-export function useLibraryProvider(provider, visible, revision, { category, book, query }) {
+export function useLibraryProvider(provider, visible, revision, { category, book, query, saved }) {
   const [catalog, setCatalog] = useState(null);
   const [result, setResult] = useState(null);
   const cache = useRef(new Map());
@@ -142,7 +143,7 @@ export function useLibraryProvider(provider, visible, revision, { category, book
     const matches = books.filter(item => item.searchable).map(item => item.id);
     return matches.includes("personal:all") ? ["personal:all"] : matches;
   }, [books]);
-  const searchKey = ready && query && (ids.length || provider === "personal") ?
+  const searchKey = !saved && ready && query && (ids.length || provider === "personal") ?
     JSON.stringify([revision, category, book, query]) : "";
   const current = result?.key === searchKey ? result : cache.current.get(searchKey);
 

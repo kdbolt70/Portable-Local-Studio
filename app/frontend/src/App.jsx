@@ -84,6 +84,16 @@ function App() {
   const [newChat, setNewChat] = useState(0);
   const [lookup, setLookup] = useState(null);
   const [recentSources, setRecentSources] = useState([]);
+  const [readingHistory, setReadingHistory] = useState(false);
+  const [libraryQuestion, setLibraryQuestion] = useState(null);
+  const historyControls = {
+    enabled: readingHistory,
+    clear: () => setRecentSources([]),
+    change(enabled) {
+      setReadingHistory(enabled);
+      if (!enabled) setRecentSources([]);
+    },
+  };
   useEffect(() => {
     const remove = event => setRecentSources(prev => prev.filter(row => row.url !== event.detail));
     window.addEventListener("personal-removed", remove);
@@ -94,7 +104,9 @@ function App() {
     setActiveTab("library");
   };
   const rememberSource = source => {
-    const item = { ...source, timestamp: Date.now() };
+    if (!readingHistory) return;
+    const { url, title, detail, provider, referenceStatus } = source;
+    const item = { url, title, detail, provider, referenceStatus, timestamp: Date.now() };
     setRecentSources(prev => [item, ...prev.filter(row => row.url !== item.url)].slice(0, 5));
   };
   useEffect(() => { document.title = brand.title; }, []);
@@ -831,7 +843,11 @@ function App() {
           />
         </div>
 
-        <LibraryBrowser visible={activeTab === "library"} lookup={lookup} onOpen={rememberSource} />
+        <LibraryBrowser visible={activeTab === "library"} lookup={lookup} onOpen={rememberSource}
+          historyControls={historyControls} ask={question => {
+            setLibraryQuestion(question);
+            setActiveTab("home");
+          }} />
         <div style={{ display: activeTab === "chat" || activeTab === "home" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
           <TextChat
             recommendationChoice={recommendationChoice}
@@ -840,6 +856,8 @@ function App() {
             newChat={newChat}
             openLibrary={openLibrary}
             recentSources={recentSources}
+            libraryQuestion={libraryQuestion}
+            clearReadingHistory={historyControls.clear}
             rememberSource={rememberSource}
             specs={specs}
             showAlert={showAlert}

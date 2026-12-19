@@ -4,7 +4,6 @@ export const features = Object.freeze({
   standaloneTranscription: false,
   standaloneSpeech: false,
   chatDictation: true,
-  homeRecents: false,
 });
 
 export function enabledScreen(id) {

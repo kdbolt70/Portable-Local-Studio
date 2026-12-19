@@ -87,9 +87,10 @@ export function librarySource(book, file, hit, query = "") {
   const url = file?.url || hit?.url || "http://127.0.0.1:15421/content/" + book.id + "/";
   const matchedText = hit && plainQuery(query);
   const location = matchedText ? url + (pdf ? "#search=" : "#:~:text=") + encodeURIComponent(matchedText) : url;
-  const info = pdf ? { provider: "soma", referenceStatus: file.referenceStatus, editionOrMetadata: file.editionOrMetadata }
+  const info = pdf ? { provider: "soma", referenceStatus: file.referenceStatus, editionOrMetadata: file.editionOrMetadata,
+    viewOnly: file.role === "resources" || !book.searchable }
     : { provider: "kiwix", referenceStatus: hit?.referenceStatus, snapshot: book.issued };
-  const detail = pdf ? ["PDF", file.publisher, referenceDate(info), book.title, file.filename,
+  const detail = pdf ? ["PDF", file.pages && count(file.pages,"page"), file.publisher, referenceDate(info), book.title, file.filename,
     (file.role === "resources" || !book.searchable) && "View only"] :
     hit ? [book.title, referenceDate(info)] : [siteDetails(book)];
   return {

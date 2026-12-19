@@ -5,6 +5,16 @@ import { SourceRow } from "./Launcher";
 import { useLibraryNavigation, useLibraryProvider } from "./useLibrary";
 import { referenceLabel, statusLabel, categories, categoryOf, count, highlightTerms, librarySource, ordered, plainQuery, searchRows, siteDetails } from "../services/library";
 import "../styles/library.css";
+import DiscoveryControls from "./DiscoveryControls";
+import { bookmark, matchesFilters, restoreSaved } from "../services/discovery";
+
+const savedKey = "pepper.savedSources";
+function readSaved() {
+  try {
+    const rows = JSON.parse(localStorage.getItem(savedKey));
+    return Array.isArray(rows) ? rows.filter(r=>typeof r?.library==="string" && typeof r.url==="string") : [];
+  } catch { return []; }
+}
 
 function Highlight({ text, pattern }) {
   if (!text || !pattern) return text;
@@ -26,7 +36,10 @@ function GroupRow({ book, pattern, enter }) {
   </button>;
 }
 
-function Result({ manage, source, pattern, view, patch, open }) {
+function Result({ manage, source, pattern, view, patch, open, saved, toggle, ask, group }) {
+  const [find, setFind] = useState(null);
+  const eligible = group?.searchable && !source.viewOnly &&
+    (!source.document || source.document.status === "ai");
   const extra = source.passages?.slice(1) || [];
   return <div className="library-result">
     <SourceRow source={source} selected={view.selected === source.id} onOpen={open}
@@ -37,7 +50,27 @@ function Result({ manage, source, pattern, view, patch, open }) {
         {source.excerpt && <span className="result-excerpt"><Highlight text={source.excerpt} pattern={pattern} /></span>}
       </span>
     </SourceRow>
-    {source.document && <button className="personal-details" aria-label={"Details for " + source.title} onClick={() => manage(source.document)}>Details</button>}
+    <div className="result-actions">
+      <a href={source.location || source.url} target="_blank" rel="noreferrer" onClick={()=>open(source)}>Open</a>
+      <button aria-pressed={saved} onClick={()=>toggle(source)}>{saved ? "Saved" : "Save"}</button>
+      {["pdf","article"].includes(source.type) && source.provider !== "personal" &&
+        <button aria-expanded={find!==null} onClick={()=>setFind(find===null ? "" : null)}>Find in {source.type === "pdf" ? "PDF" : "article"}</button>}
+      {eligible && <button title={"Search all eligible content in "+group.title} onClick={()=>ask({
+        library:group.id, title:source.title, scope:group.title
+      })}>Ask Pepper · {group.type === "personal" ? "My documents" : group.provider === "soma" || group.provider === "personal" ? "collection" : "website"}</button>}
+      {source.document && <button aria-label={"Details for " + source.title} onClick={() => manage(source.document)}>Details</button>}
+    </div>
+    {find!==null && <form className="find-original" onSubmit={event=>{
+      event.preventDefault();
+      if (!find.trim()) return;
+      const suffix = source.type === "pdf" ? "#search=" : "#:~:text=";
+      window.open(source.url.split("#")[0]+suffix+encodeURIComponent(find.trim()), "_blank", "noopener,noreferrer");
+      open(source);
+    }}>
+      <input autoFocus type="search" maxLength={500} value={find} onChange={e=>setFind(e.target.value)}
+        aria-label={"Find text in "+source.title} placeholder="Find text in original" />
+      <button disabled={!find.trim()}>Open &amp; find <ExternalLink size={14}/></button>
+    </form>}
     {extra.length > 0 && <details open={!!view.expanded[source.id]} onToggle={event => {
       const expanded = event.currentTarget.open;
       if (expanded !== !!view.expanded[source.id]) patch({ expanded: { ...view.expanded, [source.id]: expanded } });
@@ -66,7 +99,20 @@ function Section({ title, items, preview, viewAll, more, view, patch, render }) 
   </section>;
 }
 
-export default function LibraryBrowser({ visible, lookup, onOpen }) {
+export default function LibraryBrowser({ visible, lookup, onOpen, ask, historyControls }) {
+  const [saved, setSaved] = useState(readSaved);
+  const [saveError, setSaveError] = useState(false);
+  function updateSaved(next) {
+    try {
+      localStorage.setItem(savedKey, JSON.stringify(next));
+      setSaved(next);
+      setSaveError(false);
+    } catch { setSaveError(true); }
+  }
+  function toggle(source) {
+    const rest = saved.filter(r=>r.url!==source.url);
+    updateSaved(rest.length===saved.length ? [bookmark(source),...rest] : rest);
+  }
   const [revision, setRevision] = useState(0);
   const input = useRef(null);
   const { view, patch, navigate, submit, save, scroll, onScroll } = useLibraryNavigation(lookup, visible);
@@ -80,7 +126,10 @@ export default function LibraryBrowser({ visible, lookup, onOpen }) {
     setPersonalRevision(n => n + 1);
     if (op === "removeGroup") navigate({ category: "curated" });
     if (op === "create") navigate({ category: "curated", book: id });
-    if (op === "delete") window.dispatchEvent(new CustomEvent("personal-removed", { detail: doc.url }));
+    if (op === "delete") {
+      updateSaved(saved.filter(r=>r.url!==doc.url));
+      window.dispatchEvent(new CustomEvent("personal-removed", { detail: doc.url }));
+    }
   };
   useEffect(() => { setFilter(""); }, [book, category]);
   const docs = useLibraryProvider("soma", visible, revision, view);
@@ -88,17 +137,25 @@ export default function LibraryBrowser({ visible, lookup, onOpen }) {
   const pattern = useMemo(() => highlightTerms(query), [query]);
   const onlySites = category === "websites";
   const showSites = category === "all" || onlySites;
-  const current = [...mine.books, ...docs.books, ...sites.books].find(item => item.id === book);
+  const books = useMemo(()=>[...mine.books, ...docs.books, ...sites.books], [mine.books,docs.books,sites.books]);
+  const byId = useMemo(()=>new Map(books.map(item=>[item.id,item])),[books]);
+  const current = byId.get(book);
   const own = current?.provider === "personal";
   const showCurated = !onlySites && category !== "personal" && !own;
   const available = Object.keys(categories);
-  const preview = category === "all" && !query;
+  const filtering = Object.values(view.filters).some(Boolean);
+  const preview = category === "all" && !query && !filtering && !view.saved;
   const warnings = [...(!onlySites ? mine.warnings : []), ...(showCurated ? docs.warnings : []), ...(showSites ? sites.warnings : [])];
   const browseOnly = showSites && sites.books.some(item => !item.searchable);
   const partial = warnings.length > 0 || (query && browseOnly && book) || sites.more;
   const loading = (!onlySites && mine.busy) || (showCurated && docs.busy) || (showSites && sites.busy);
 
-  const sections = useMemo(() => {
+  const rows = useMemo(() => {
+    if (view.saved) {
+      const needle = plainQuery(query).toLowerCase();
+      const matches = restoreSaved(saved,books).filter(s=>!needle || [s.title,s.detail].join(" ").toLowerCase().includes(needle));
+      return [["Saved",ordered(matches,order)]];
+    }
     const personal = mine.books.filter(b => b.type === "collection");
     const matches = source => !filter || (filter === "loose" ? !source.document.groups.length :
       filter.startsWith("ext:") ? source.document.ext === filter.slice(4) : source.document.status === filter);
@@ -116,7 +173,7 @@ export default function LibraryBrowser({ visible, lookup, onOpen }) {
       ];
     }
     const groups = docs.books.filter(item => categoryOf(item) === "curated");
-    const files = docs.books.filter(item => book || categoryOf(item) === "personal")
+    const files = docs.books.filter(item => filtering || book || categoryOf(item) === "personal")
       .flatMap(item => item.files.map(file => librarySource(item, file)));
     return [
       ["My documents", ordered(mine.books.filter(b => book || b.type === "personal")
@@ -126,7 +183,15 @@ export default function LibraryBrowser({ visible, lookup, onOpen }) {
       ["Included with Pepper", book ? [] : ordered(groups, order), "curated"],
       ["Offline websites", book ? [] : ordered([...sites.books], order), "websites"],
     ];
-  }, [query, book, order, mine.books, mine.sources, filter, docs.books, sites.books, docs.sources, sites.sources]);
+  }, [query, book, order, mine.books, mine.sources, filter, docs.books, sites.books, docs.sources, sites.sources,
+    filtering, saved, view.saved, books]);
+  const sections = useMemo(()=>!filtering ? rows : rows.map(([title,items,target])=>[title,items.filter(item=>{
+    const group = item.url ? byId.get(item.library) : item;
+    if (!group) return false;
+    if (item.url) return matchesFilters(group,group.files?.find(f=>f.url===item.url),view.filters);
+    return group.files?.length ? group.files.some(file=>matchesFilters(group,file,view.filters)) :
+      matchesFilters(group,null,view.filters);
+  }),target]), [filtering, rows, view.filters, byId]);
 
   function enter(item) {
     navigate({ category: categoryOf(item), book: item.id, parent: save() });
@@ -141,7 +206,7 @@ export default function LibraryBrowser({ visible, lookup, onOpen }) {
       limits: view.limits, expanded: view.expanded, selected: source.id } });
   }
 
-  const scope = current?.title || categories[category];
+  const scope = view.saved ? "Saved titles" : current?.title || categories[category];
   const empty = !sections.some(([, items]) => items.length);
   const siteHome = current && onlySites && librarySource(current);
   return <section hidden={!visible} ref={scroll} onScroll={onScroll} aria-label="Library" className="launcher-scroll discovery">
@@ -173,13 +238,17 @@ export default function LibraryBrowser({ visible, lookup, onOpen }) {
         {own && <button className="personal-link" onClick={() => setDialog({ mode: "edit", group: current })}>Manage collection</button>}
         {current.description && <p>{current.description}</p>}
         {siteHome && <p>{siteDetails(current)}</p>}
-        {siteHome && <a href={siteHome.url} target="_blank" rel="noreferrer" onClick={() => open(siteHome)}>
-          Open offline website <ExternalLink size={15} /></a>}
+        {siteHome && <>
+          <a href={siteHome.url} target="_blank" rel="noreferrer" onClick={() => open(siteHome)}>
+            Open offline website <ExternalLink size={15} /></a>
+          <button className="personal-link" aria-pressed={saved.some(s=>s.url===siteHome.url)}
+            onClick={()=>toggle(siteHome)}>{saved.some(s=>s.url===siteHome.url) ? "Saved" : "Save website"}</button>
+        </>}
       </section>}
       <form role="search" onSubmit={event => { event.preventDefault(); submit(draft); }}>
         <Search size={18} />
         <input type="search" autoComplete="off" title="Use quotes to search for a phrase" ref={input} value={draft} aria-label="Search Library" maxLength={500}
-          placeholder={category === "all" ? "Search your library…" : "Search " + scope + "…"}
+          placeholder={view.saved ? "Search saved titles…" : category === "all" ? "Search your library…" : "Search " + scope + "…"}
           onChange={event => query && !event.target.value ? submit("") : patch({ draft: event.target.value })} />
         {(draft || query) && <button type="button" className="clear-search" aria-label="Clear search" onClick={() => {
           if (query) submit(""); else patch({ draft: "" });
@@ -189,8 +258,8 @@ export default function LibraryBrowser({ visible, lookup, onOpen }) {
       </form>
       <div className="library-controls">
         {!book ? <nav className="library-filters" aria-label="Library categories">
-          {available.map(id => <button key={id} aria-pressed={category === id} onClick={() => choose(id)}>
-            {category === id && <Check size={14} />}{categories[id]}
+          {available.map(id => <button key={id} aria-pressed={!view.saved && category === id} onClick={() => choose(id)}>
+            {!view.saved && category === id && <Check size={14} />}{categories[id]}
           </button>)}
         </nav> : <button onClick={() => navigate(view.parent || view.browse?.parent || { category })}>
           <ArrowLeft size={16} /> Back
@@ -209,9 +278,13 @@ export default function LibraryBrowser({ visible, lookup, onOpen }) {
           </select>
         </label>}
       </div>
+      <DiscoveryControls {...{books,view,patch,navigate,historyControls}} savedCount={saved.length} />
+      {saveError && <p role="alert">Unable to update saved sources. Check local storage.</p>}
+      {view.saved && <p className="library-message">Saved on this browser. Only available sources appear here.
+        {!!saved.length && <button onClick={()=>{ if (window.confirm("Remove all saved sources from this browser?")) updateSaved([]); }}>Clear saved</button>}</p>}
       {query && <div className="library-summary">
         <span>Results for <strong>“{plainQuery(query)}”</strong> in {scope}</span>
-        {category !== "all" && <button onClick={() => choose("all")}>Search entire Library <ArrowRight size={15} /></button>}
+        {(view.saved || filtering || category !== "all") && <button onClick={() => choose("all")}>Search entire Library <ArrowRight size={15} /></button>}
       </div>}
       {category === "curated" && !book && !query && <div className="personal-notice">
         {mine.all.length === 1 && <p>Create a collection to organize related documents and use them together in conversations.</p>}
@@ -234,6 +307,7 @@ export default function LibraryBrowser({ visible, lookup, onOpen }) {
           "Browse-only websites can be found by name. Their articles are outside this search."}</p>}
         {warnings.length > 0 && <button onClick={() => setRevision(n => n + 1)}>Refresh sources</button>}
         {!loading && empty && !partial && <p className="library-message">{book && !current ? "This source is unavailable. Refresh Library." :
+          filtering ? "No results match these filters." : view.saved ? "No saved sources match this view." :
           query ? "No matches in the searchable sources. Try fewer words or a different scope." :
           siteHome ? current.searchable ? "Search this website above or open it to browse its articles." : "Open this website to browse it. Text search is unavailable." :
           filter ? "No documents match this filter." : category === "personal" ? "Add files or drop them here to start your personal library." :
@@ -242,7 +316,8 @@ export default function LibraryBrowser({ visible, lookup, onOpen }) {
       {sections.map(([title, items, target]) =>
         <Section key={title} title={title} items={items} preview={preview} viewAll={() => choose(target)}
           more={title === "Articles" && sites.more} view={view} patch={patch}
-          render={item => item.url ? <Result manage={doc => setDialog({ mode: "detail", doc })} key={item.id} {...{ view, patch, pattern, open }} source={item} /> :
+          render={item => item.url ? <Result manage={doc => setDialog({ mode: "detail", doc })} key={item.id}
+            {...{ view, patch, pattern, open, toggle, ask }} saved={saved.some(s=>s.url===item.url)} group={byId.get(item.library)} source={item} /> :
             <GroupRow key={item.id} book={item} pattern={pattern} enter={enter} />} />)}
     </div>
   </section>;

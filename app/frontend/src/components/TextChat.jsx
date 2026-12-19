@@ -146,7 +146,7 @@ function TextChat({
   setIsLlmLoaded,
   setActiveTab,
   onThreadChange,
-  home, newChat, openLibrary, recentSources, rememberSource,
+  home, newChat, openLibrary, recentSources, rememberSource, libraryQuestion, clearReadingHistory,
   visible = true,
   sidebarVisible = true,
   onToggleSidebar
@@ -272,6 +272,23 @@ function TextChat({
     setShowLibrary(false);
   }, [home, activeConversationId, newChat]);
   const fileInputRef = useRef(null);
+  useEffect(() => {
+    if (!libraryQuestion) return;
+    const { title, library, scope } = libraryQuestion;
+    setSearch(false);
+    setUseWebSearch(false);
+    setSourceMode("manual");
+    setLibraryIds([library]);
+    setHybridSearch(false);
+    setInput(`Using “${scope}”, what does “${title}” say about `);
+    // The composer is already mounted unless Home was in library search mode.
+    if (textareaRef.current) {
+      textareaRef.current.focus();
+      return;
+    }
+    const frame = requestAnimationFrame(() => textareaRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [libraryQuestion]);
   const supportsVision = Boolean(status.ready && status.settings?.supportsVision);
   const supportsThinking = Boolean(status.ready && status.settings?.supportsThinking);
   const deepThinkEnabled = status.ready
@@ -1376,8 +1393,8 @@ function TextChat({
               setInput(previous => previous.trim() ? previous + "\n" + question : question);
               textareaRef.current?.focus();
             }} composer={composer} search={search} setSearch={setSearch} draft={searchDraft} setDraft={setSearchDraft}
-            openLibrary={openLibrary} conversations={conversations} resume={resume}
-            recentSources={recentSources} rememberSource={rememberSource} dictating={dictating} />
+            openLibrary={openLibrary}
+            recentSources={recentSources} clearReadingHistory={clearReadingHistory} rememberSource={rememberSource} dictating={dictating} />
         ) : !hasMessages ? (
           <div className="chat-home">
             <h1 className="chat-home-title">What can I help with?</h1>

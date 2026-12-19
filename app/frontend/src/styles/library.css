@@ -19,6 +19,44 @@
   margin-bottom: 22px;
 }
 .discovery .library-filters { margin: 0; }
+.discovery-tools { margin-bottom: 20px; }
+.discovery-tools h2 { font-size: .95rem; margin: 0; }
+.discovery-line, .result-actions, .reading-option, .discovery-refine summary {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+}
+.discovery-line { margin: 12px 0; }
+.reading-option { margin-left: auto; font-size: .82rem; color: var(--md-sys-color-on-surface-variant); }
+.reading-option input { accent-color: var(--accent); }
+.discovery .discovery-line button, .discovery-refine summary, .discovery .subject-links button {
+  display: flex; align-items: center; gap: 6px; padding: 8px 11px; border-radius: 10px;
+  font-size: .86rem; border: 1px solid var(--border-color); cursor: pointer;
+}
+.discovery-refine[open] { width: 100%; order: 2; }
+.discovery-refine summary { width: fit-content; }
+.discovery-refine > div, .subject-links {
+  display: grid; grid-template-columns: repeat(auto-fit,minmax(min(182px,100%),1fr));
+  gap: 8px; margin: 10px 0 20px;
+}
+.discovery-refine label { font-size: .8rem; min-width: 0; }
+.discovery-refine select {
+  width: 100%; color: inherit; background: var(--md-sys-color-surface);
+  border: 1px solid var(--border-color); padding: 8px; margin-top: 4px; border-radius: 8px;
+}
+.discovery .subject-links button { justify-content: space-between; text-align: left; min-height: 48px; }
+.subject-links svg { color: var(--accent); flex-shrink: 0; }
+.result-actions { margin: 0 12px 10px 42px; }
+.discovery .library-result .find-original { margin-inline: 12px; width: auto; }
+.discovery .result-actions :is(button,a), .launcher .reading-clear, .discovery .library-message button {
+  color: var(--accent); background: transparent; border: 0; padding: 5px 8px;
+  font-size: .82rem; font-weight: 600; text-decoration: none; cursor: pointer; border-radius: 8px;
+}
+.discovery-tools button[aria-pressed=true], .result-actions button[aria-pressed=true] {
+  color: var(--accent); background: var(--sidebar-hover);
+}
+@media (max-width: 620px) {
+  .reading-option { margin-left: 0; }
+  .result-actions { margin-inline: 6px; }
+}
 .discovery .library-filters button { gap: 6px; }
 .library-controls label, .library-message, .library-path, .library-focus p, .library-summary {
   color: var(--md-sys-color-on-surface-variant);
