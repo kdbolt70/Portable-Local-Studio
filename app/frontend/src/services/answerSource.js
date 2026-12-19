@@ -18,7 +18,8 @@ export function answerSource(message) {
   const local = sources.filter(s => ["soma", "kiwix", "personal"].includes(s.provider));
   const notes = [...new Set(Array.isArray(message.libraryWarnings) ? message.libraryWarnings : [])];
   const reason = auto?.outcome === "unavailable" ? "Library search incomplete" : "No matching local references";
-  if (auto?.withheld) return { kind: "withheld", label: "Unable to verify", detail: reason, retry: true };
+  if (auto?.withheld) return { kind: "withheld", label: "Unable to verify",
+    detail: auto.outcome === "unavailable" ? reason : "Insufficient local evidence", retry: true };
 
   if (local.length) {
     // Ignore code samples and Markdown links. A reference number only tells
@@ -32,6 +33,8 @@ export function answerSource(message) {
     if (/\b(?:pages?|pp?\.)\s*#?\s*\d+/i.test(prose)) notes.push("Check page numbers in the original document.");
     // A cited passage can still be an explicit admission of missing information.
     const missing = /\b(?:sources?|passages?|documents?|provided (?:text|material|information))\s+(?:do(?:es)? not|do(?:es)?n['\u2019]t)\s+(?:say|specify|provide|mention|contain|include|state|identify|indicate)\b/i.test(prose);
+    if (/\b(?:sources|passages|references|documents)\s+(?:disagree|conflict|contradict each other)\b/i.test(prose))
+      notes.push("The reply reports conflicting information. Compare the original sources before acting.");
     if (missing) notes.push("The reply reports missing information. Try another source.");
     else if (!references.length && !prose.trim().endsWith("?")) notes.push("The reply cites no passages. Check the sources below.");
     for (const source of local) {

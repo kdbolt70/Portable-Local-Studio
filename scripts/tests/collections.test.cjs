@@ -52,6 +52,43 @@ async function fixture(t) {
   return mock;
 }
 
+test("approved resource-only PDFs open offline and never enter retrieval", async t => {
+  const mock = await fixture(t);
+  const {listCollections,collectionSummary,readerSource} = require("../search/collections");
+  const base = path.dirname(process.env.PEPPER_COLLECTION_HASHES);
+  const data = path.join(base,"Data");
+  await fs.mkdir(data);
+  const config = path.join(data,"collection-hashes.json");
+  await fs.copyFile(process.env.PEPPER_COLLECTION_HASHES,config);
+  process.env.PEPPER_COLLECTION_HASHES = config;
+  const folder = path.join(base,"Knowledge/Documents/prints");
+  await fs.mkdir(path.join(folder,"resources"),{recursive:true});
+  const pdf = path.join(folder,"resources/card.pdf");
+  await fs.writeFile(pdf,"print");
+  const manifest = JSON.stringify({id:"prints",name:"Prints",schemaVersion:1,type:"curated",
+    documents:[],resources:[{path:"resources/card.pdf",sha256:hash("print"),title:"Card"}]});
+  await fs.writeFile(path.join(folder,"collection.json"),manifest);
+  await fs.writeFile(path.join(data,"collection-views.json"),JSON.stringify({prints:hash(manifest)}));
+  assert.deepEqual((await collectionSummary(true)).libraries.map(l=>l.id),["soma:guide"]);
+  const both = await listCollections();
+  assert.equal(both.libraries.length,2);
+  assert.equal(both.libraries[1].searchable,false);
+  await assert.rejects(searchLibrary("water",["soma:prints"]),/unavailable/);
+  assert.equal(mock.calls.length,0);
+  mock.noDocs = true;
+  const offline = await listCollections();
+  assert.equal(offline.libraries.length,1);
+  assert.match(offline.warnings[0],/SOMA/);
+  const url = offline.libraries[0].files[0].url;
+  assert.equal((await openPdf(url)).toString(),"print");
+  await assert.rejects(readerSource(url),/View-only/);
+  await fs.writeFile(pdf,"other");
+  await assert.rejects(openPdf(url),/changed/);
+  await fs.appendFile(path.join(folder,"collection.json")," ");
+  await assert.rejects(openPdf(url),/unavailable/);
+});
+
+
 test("Home checks manifests without reading PDFs or searching and tolerates individual failures", async t => {
   const m = await fixture(t);
   const { homeLibrary } = require("../search/library");

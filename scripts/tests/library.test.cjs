@@ -454,6 +454,9 @@ test("evidence summary combines warnings and distinguishes abstentions from cita
   assert.match(limited.notes[3],/Archived.*official guide in \[1\]/);
   assert.match(reply("The provided passages do not specify a date [1].").notes[0],/missing information/);
   assert.equal(reply("The sources do not say.").notes.length,1);
+  const conflicting = reply("The sources disagree about the year [1].");
+  assert.equal(conflicting.kind,"limited");
+  assert.match(conflicting.notes[0],/conflicting information/);
   assert.match(reply("See [1](url) and `x[1]`").detail,/0 cited/);
   assert.equal(reply("One [1]").retry,false);
   assert.equal(reply("One [1]",{error:true}),null);

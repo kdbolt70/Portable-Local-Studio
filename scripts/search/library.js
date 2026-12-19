@@ -473,11 +473,17 @@ function formatPassages(passages, warnings) {
   return { sources, context, warnings };
 }
 
-async function automaticSearch(question) {
+// Shared with offline selection evaluation. No provider reads or inference here.
+function automaticQuery(question) {
   const query = question.trim().slice(0, 500);
   const topic = chatTopic(query);
   const terms = auto.words(topic.terms.join(" "));
-  if (auto.skipSearch(query) || !terms.length) return { outcome: "skipped", count: 0 };
+  return {query, topic, terms, skip:auto.skipSearch(query) || !terms.length};
+}
+
+async function automaticSearch(question) {
+  const {query, topic, terms, skip} = automaticQuery(question);
+  if (skip) return { outcome: "skipped", count: 0 };
   // Never load the personal catalog here, even to build the shortlist.
   const [docs, sites] = await Promise.allSettled([collectionSummary(true), listLibraries()]);
   const books = auto.shortlist(terms, docs.value?.libraries || [], sites.value || []);
@@ -492,7 +498,7 @@ async function automaticSearch(question) {
   }));
   const incomplete = docs.status === "rejected" || sites.status === "rejected" ||
     docs.value?.warnings.length || results.some(r => r.status === "rejected");
-  const passages = auto.selectPassages(terms, results.flatMap(r => r.value || []));
+  const passages = auto.selectPassages(terms, results.flatMap(r => r.value || []), query);
   const count = books.length;
   if (!passages.length) {
     return { count, outcome: incomplete ? "unavailable" : "miss", refuse: auto.needsEvidence(query) };
@@ -600,6 +606,11 @@ async function libraryChat(messages, libraryIds, getMessageText, automatic = fal
   } else if (chatTopic(question).overview) {
     reminder = "Include key dates when given in the passage.\n";
   }
+  if (automatic) {
+    reminder += "If the sources disagree, say 'The sources disagree' and cite each position separately. " +
+      "If key details are missing, say 'The sources do not say' and identify what is missing. " +
+      "Do not infer instructions, quantities or exceptions from related examples.\n";
+  }
   const evidence = "Library passages:\n" + context + "\n\n" + reminder + "Question (include bracketed citations in the answer): ";
   prompt[prompt.length - 1] = {
     role: "user",
@@ -679,4 +690,4 @@ function libraryHealth() {
   return checking;
 }
 
-module.exports = { homeLibrary, libraryChat, readerEvidence, listLibraries, libraryCatalog, searchLibrary, lookupSources, libraryQuestion, libraryHealth };
+module.exports = { homeLibrary, libraryChat, readerEvidence, listLibraries, libraryCatalog, searchLibrary, lookupSources, libraryQuestion, libraryHealth, automaticQuery };

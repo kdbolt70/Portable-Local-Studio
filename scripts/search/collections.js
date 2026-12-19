@@ -33,7 +33,10 @@ async function checkPreview(root, record, refresh = false) {
   const before = await snapshot(file);
   const previous = previews.get(file);
   if (!refresh && previous?.digest === record.sha256 && previous.snapshot === before) return;
-  await verifiedFile(root, record.path, record.sha256);
+  // Large reference books should not require a full PDF buffer just to list them.
+  const hash = createHash("sha256");
+  for await (const chunk of require("node:fs").createReadStream(file)) hash.update(chunk);
+  if (hash.digest("hex") !== record.sha256.toLowerCase()) throw Error("File changed.");
   if (before !== await snapshot(file)) throw Error("File changed.");
   if (previews.size >= 4096) previews.delete(previews.keys().next().value);
   previews.set(file, { digest: record.sha256, snapshot: before });
@@ -55,6 +58,10 @@ async function readCollection(project, digest) {
   const root = path.dirname(path.normalize(project.root));
   if (path.basename(root) !== id || path.basename(project.root) !== "documents" ||
       await fs.realpath(root) !== root) throw new Error("Unexpected project root.");
+  return readManifest(root, id, digest);
+}
+
+async function readManifest(root, id, digest) {
   const manifest = JSON.parse(await verifiedFile(root, "collection.json", digest));
   if (manifest.id !== id || manifest.schemaVersion !== 1 || manifest.type !== "curated" ||
       !manifest.name || !Array.isArray(manifest.documents)) throw new Error("Invalid manifest.");
@@ -70,7 +77,7 @@ async function readCollection(project, digest) {
   return { root, manifest, files };
 }
 
-async function collections(ids) {
+async function collections(ids, browse = false) {
   const config = process.env.PEPPER_COLLECTION_HASHES ||
     path.resolve(__dirname, "../../../Data/collection-hashes.json");
   let trusted;
@@ -79,11 +86,39 @@ async function collections(ids) {
   } catch {
     throw new Error("No verified document inventory. Check the Pepper launcher.");
   }
-  // The catalog can show index progress. Opening a PDF only requires its approved project.
-  const { projects } = ids ? await soma("project.list") :
-    await soma("status").catch(() => soma("project.list"));
   const entries = [];
   const warnings = [];
+  // Only catalog and file requests can consult the separate browse-only inventory.
+  const views = [];
+  if (browse) {
+    const data = path.dirname(config);
+    try {
+      const inventory = JSON.parse(await fs.readFile(path.join(data, "collection-views.json"), "utf8"));
+      for (const [id, digest] of Object.entries(inventory)) {
+        if (ids && !ids.includes(id)) continue;
+        try {
+          if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) || Object.hasOwn(trusted,id)) throw Error();
+          const root = path.resolve(data, "../Knowledge/Documents", id);
+          const view = await readManifest(root,id,digest);
+          if (view.manifest.documents.length || !view.files.size) throw Error();
+          views.push({...view, stats:{lexical:0}});
+        } catch { warnings.push("A browse-only collection is unavailable or has changed."); }
+      }
+    } catch (error) {
+      if (error.code !== "ENOENT") warnings.push("Check the browse-only inventory.");
+    }
+  }
+  let projects = [];
+  if (Object.keys(trusted).some(id => !ids || ids.includes(id))) {
+    try {
+      ({ projects } = ids ? await soma("project.list") :
+        await soma("status").catch(() => soma("project.list")));
+    } catch (error) {
+      if (!views.length) throw error;
+      warnings.push(error.message);
+      trusted = {};
+    }
+  }
   for (const [id, digest] of Object.entries(trusted)) {
     if (ids && !ids.includes(id)) continue;
     const matching = projects.filter(project => project.name === id);
@@ -95,6 +130,7 @@ async function collections(ids) {
       warnings.push("A collection is unavailable or has changed. Check the drive and refresh Library.");
     }
   }
+  entries.push(...views);
   if (ids && entries.length !== ids.length) throw new Error("Selected collection unavailable. Refresh Library.");
   return { entries, warnings };
 }
@@ -102,7 +138,7 @@ async function collections(ids) {
 // Home checks only approved manifest entries and file metadata. Full Library
 // and original-file access still verify the contents independently.
 async function collectionSummary(forSearch = false) {
-  const { entries, warnings } = await collections();
+  const { entries, warnings } = await collections(undefined, !forSearch);
   const libraries = [];
   for (const { root, manifest, files, stats } of entries) {
     if (!files.size) continue;
@@ -139,7 +175,7 @@ function referenceInfo(file) {
 }
 
 async function listCollections(refresh = true) {
-  const { entries, warnings } = await collections();
+  const { entries, warnings } = await collections(undefined, true);
   const libraries = [];
   for (const { root, manifest: m, files, stats } of entries) {
     try {
@@ -169,7 +205,7 @@ async function listCollections(refresh = true) {
 async function verifiedPdf(url) {
   const match = /^\/api\/library\/pdf\/([a-z0-9-]+)\/([a-f0-9]{64})\.pdf$/.exec(url);
   if (!match) throw new Error("Invalid PDF link.");
-  const { entries: [collection] } = await collections([match[1]]);
+  const { entries: [collection] } = await collections([match[1]], true);
   const file = [...collection.files.values()].find(f => f.url === url);
   if (!file) throw new Error("Unknown PDF.");
   const bytes = await verifiedFile(collection.root, file.path, file.sha256);
