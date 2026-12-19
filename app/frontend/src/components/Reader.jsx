@@ -218,7 +218,26 @@ function Viewport({ doc, title, term, fullscreen, toggleFullscreen, source, chat
   </div>;
 }
 
-export default function Reader({source, close, chat}) {
+function ArticleChat({source,close,chat}) {
+  const dialog=useRef(null);
+  useLayoutEffect(()=>{
+    const node=dialog.current;
+    node.showModal();
+    return ()=>node.close();
+  },[]);
+  return createPortal(<dialog ref={dialog} className="article-chat" aria-label={"Ask about "+source.title}
+    onCancel={event=>{if(event.target===dialog.current){event.preventDefault();close();}}}>
+    <div className="reader-frame">
+      <ReaderChat source={source} chat={chat} visible hide={close}/>
+    </div>
+  </dialog>,document.body);
+}
+
+export default function Reader(props) {
+  return props.source.type==="article" ? <ArticleChat {...props}/> : <FileReaderView {...props}/>;
+}
+
+function FileReaderView({source, close, chat}) {
   const eligible=canAskPdf(source);
   const [asking,setAsking]=useState(eligible && !!source.ask);
   const trigger=useRef(null);

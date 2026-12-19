@@ -147,6 +147,27 @@ export function searchRows(books, hits, query, order, scoped) {
   return { groups: ordered(groups, order), sources: ordered([...rows.values()], order) };
 }
 
+// Kiwix catalog entries need not carry a provider. The normalized result does.
+export function askScopes(source,group) {
+  if (!group?.searchable || source.viewOnly || (source.provider==="personal" &&
+      (source.document?.status!=="ai" || source.document.policy!=="ai"))) return [];
+  const scopes=[];
+  const website=source.provider==="kiwix";
+  if (website && source.type==="article" && source.articlePath) {
+    scopes.push({kind:"article",label:"This article",detail:"Use only the selected article."});
+  } else if (source.type==="pdf") {
+    scopes.push({kind:"pdf",label:"This document",detail:"Use only this PDF."});
+    const other=group.files?.some(file=>file.url!==source.url && (group.provider==="personal"
+      ? file.status==="ai" && file.policy==="ai" : file.role==="documents"));
+    if (!other) return scopes;
+  }
+  scopes.push(website
+    ? {kind:"website",label:"All of "+group.title,detail:"Search across this offline website."}
+    : {kind:"collection",label:group.type==="personal" ? "My documents" : "Entire collection",
+       detail:"Search AI-enabled documents in “"+group.title+"”."});
+  return scopes;
+}
+
 export function highlightTerms(query) {
   const value = plainQuery(query);
   if (!value) return null;

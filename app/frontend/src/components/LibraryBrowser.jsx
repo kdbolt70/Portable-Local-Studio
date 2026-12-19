@@ -1,9 +1,9 @@
 import { PersonalDialog, importDocuments, retryCleanup } from "./PersonalDialog";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, Check, ChevronRight, ExternalLink, FolderOpen, Globe, RefreshCw, Search, X } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronRight, ExternalLink, FolderOpen, Globe, RefreshCw, Search, X } from "lucide-react";
 import { SourceRow } from "./Launcher";
 import { useLibraryNavigation, useLibraryProvider } from "./useLibrary";
-import { referenceLabel, statusLabel, categories, categoryOf, count, highlightTerms, librarySource, ordered, plainQuery, searchRows, siteDetails } from "../services/library";
+import { askScopes, referenceLabel, statusLabel, categories, categoryOf, count, highlightTerms, librarySource, ordered, plainQuery, searchRows, siteDetails } from "../services/library";
 import "../styles/library.css";
 import DiscoveryControls from "./DiscoveryControls";
 import { openSource } from "../services/reader";
@@ -38,10 +38,74 @@ function GroupRow({ book, pattern, enter }) {
   </button>;
 }
 
+function AskPepper({source,group,open,ask}) {
+  const id=useId();
+  const trigger=useRef(null);
+  const menu=useRef(null);
+  const [expanded,setExpanded]=useState(false);
+  const scopes=askScopes(source,group);
+  useEffect(()=>{
+    if (!expanded) return;
+    const popup=menu.current;
+    if (!popup) return;
+    function dismiss(event) {
+      if (event.target!==popup && popup.isConnected && popup.matches(":popover-open")) popup.hidePopover();
+    }
+    document.addEventListener("scroll",dismiss,true);
+    window.addEventListener("resize",dismiss);
+    return ()=>{
+      document.removeEventListener("scroll",dismiss,true);
+      window.removeEventListener("resize",dismiss);
+    };
+  },[expanded]);
+  function choose(kind) {
+    menu.current?.hidePopover();
+    if (kind==="article") return open(source,true);
+    if (kind==="pdf") return open({...source,ask:true,matchedText:""},true);
+    ask({library:group.id,title:source.title,scope:group.title,website:kind==="website",
+      entireCollection:source.type==="pdf"});
+  }
+  function place(event) {
+    if (event.newState!=="open") return;
+    const rect=trigger.current.getBoundingClientRect();
+    const above=window.innerHeight-rect.bottom<180 && rect.top>window.innerHeight-rect.bottom;
+    Object.assign(event.currentTarget.style,{
+      left:Math.max(8,Math.min(rect.left,window.innerWidth-312))+"px",
+      top:above ? "auto" : rect.bottom+4+"px",
+      bottom:above ? window.innerHeight-rect.top+4+"px" : "auto",
+      maxHeight:Math.max(0,(above ? rect.top : window.innerHeight-rect.bottom)-12)+"px"
+    });
+  }
+  if (!scopes.length) return null;
+  if (scopes.length===1) return <button title={scopes[0].detail}
+    onClick={()=>choose(scopes[0].kind)}>Ask Pepper</button>;
+  return <>
+    <button ref={trigger} className="ask-trigger" popoverTarget={id}>
+      Ask Pepper <ChevronDown size={14} aria-hidden="true"/>
+    </button>
+    <div id={id} ref={menu} popover="auto" className="ask-scopes" role="group"
+      aria-label={"Ask Pepper about "+source.title} onBeforeToggle={place}
+      onToggle={event=>{
+        const shown=event.currentTarget.matches(":popover-open");
+        setExpanded(shown);
+        if (shown) event.currentTarget.firstElementChild.focus({preventScroll:true});
+      }}
+      onKeyDown={event=>{
+        if (event.key==="ArrowDown" || event.key==="ArrowUp") {
+          event.preventDefault();
+          const choices=event.currentTarget.children;
+          (event.target===choices[0] ? choices[1] : choices[0]).focus();
+        }
+      }}>
+      {scopes.map(({kind,label,detail})=><button key={kind} onClick={()=>choose(kind)}>
+        {label}<small>{detail}</small>
+      </button>)}
+    </div>
+  </>;
+}
+
 function Result({ manage, source, pattern, view, patch, open, saved, toggle, ask, group }) {
   const [find, setFind] = useState(null);
-  const eligible = group?.searchable && !source.viewOnly &&
-    (!source.document || source.document.status === "ai");
   const extra = source.passages?.slice(1) || [];
   return <div className="library-result">
     <SourceRow source={source} selected={view.selected === source.id} onOpen={open}
@@ -57,10 +121,7 @@ function Result({ manage, source, pattern, view, patch, open, saved, toggle, ask
       <button aria-pressed={saved} onClick={()=>toggle(source)}>{saved ? "Saved" : "Save"}</button>
       {["pdf","article"].includes(source.type) &&
         <button aria-expanded={find!==null} onClick={()=>setFind(find===null ? "" : null)}>Find in {source.type === "pdf" ? "PDF" : "article"}</button>}
-      {eligible && source.type==="pdf" && <button onClick={()=>open({...source,ask:true,matchedText:""},true)}>Ask Pepper</button>}
-      {eligible && source.type!=="pdf" && <button title={"Search all eligible content in "+group.title} onClick={()=>ask({
-        library:group.id, title:source.title, scope:group.title
-      })}>Ask Pepper · {group.type === "personal" ? "My documents" : group.provider === "soma" || group.provider === "personal" ? "collection" : "website"}</button>}
+      <AskPepper {...{source,group,open,ask}}/>
       {source.document && <>
         <button aria-label={"Rename " + source.title} onClick={() => manage(source.document,"rename")}>Rename</button>
         <button aria-label={"Details for " + source.title} onClick={() => manage(source.document)}>Details</button>

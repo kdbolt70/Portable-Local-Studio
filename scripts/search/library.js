@@ -6,7 +6,7 @@ const { collectionSummary, listCollections, searchCollections, lookupDocuments, 
 // Kiwix is a separate, local-only source. Never pass its links to the web fetcher.
 const origin = "http://127.0.0.1:15421";
 
-async function readLocal(path, limit = 2_000_000, signal = AbortSignal.timeout(8000)) {
+async function readLocal(path, limit = 2_000_000, signal = AbortSignal.timeout(8000), htmlOnly = false) {
   const url = new URL(path, origin);
   if (url.origin !== origin) throw new Error("Invalid library URL.");
   let response;
@@ -19,6 +19,10 @@ async function readLocal(path, limit = 2_000_000, signal = AbortSignal.timeout(8
     const error = new Error("Library request failed (HTTP " + response.status + "). Refresh the library.");
     error.status = response.status;
     throw error;
+  }
+  if (htmlOnly && !/^text\/html\b/i.test(response.headers.get("content-type") || "")) {
+    await response.body?.cancel();
+    throw new Error("This result is not a readable article. Open the original.");
   }
   const chunks = [];
   let size = 0;
@@ -173,10 +177,10 @@ async function checkGuideHits(hits) {
   }
 }
 
-function passage(html, terms, isQA, preferLead, phrase) {
+function passage(html, terms, isQA, preferLead, phrase, articleBudget) {
   // MediaWiki footnote numbers can be mistaken for Pepper's passage numbers.
   // Keep ordinary superscripts such as units and exponents in the evidence.
-  const clean = (preferLead ? withoutTables(html) : html).replace(/<(script|style|noscript|nav|footer|table)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
+  const clean = (preferLead || articleBudget ? withoutTables(html) : html).replace(/<(script|style|noscript|nav|footer|table)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
     .replace(/<sup\b[^>]*\bclass=["'][^"']*\b(?:mw-ref|reference)\b[^"']*["'][^>]*>[\s\S]*?<\/sup>/gi, "");
   // Stack Exchange puts the question before the answers. Prefer answer text.
   const start = isQA ? clean.search(/<div\b[^>]*\bdata-answerid=/i) : 0;
@@ -190,7 +194,7 @@ function passage(html, terms, isQA, preferLead, phrase) {
     const answers = [...article.matchAll(/<div\b[^>]*\bclass=["'][^"']*\bjs-post-body\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/gi)];
     if (answers.length) article = answers.map(m => m[1]).join("\n");
   }
-  if (preferLead) {
+  if (preferLead && !articleBudget) {
     const lead = [...article.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)]
       .map(m => text(m[1])).filter(p => p.length >= 45).slice(0, 2);
     if (lead.length) return lead.join("\n").slice(0, 850);
@@ -201,8 +205,24 @@ function passage(html, terms, isQA, preferLead, phrase) {
   const body = guide ? article.split(/<li\b[^>]*\bid="s\d+"[^>]*>/i)
     .map(step => step.split(/<div\b[^>]*\bid="comments?-[^"]+"/i, 1)[0]).join(" ") : article;
   const paragraphs = [...body.matchAll(/<(p|li)\b[^>]*>([\s\S]*?)<\/\1>/gi)]
-    .map(m => text(m[2])).filter(p => p.length >= 45);
+    .map(m => text(m[2])).filter(p => p.length >= (articleBudget ? 15 : 45));
   const score = p => (phrase && normalize(p).includes(phrase) ? 2 : 0) + terms.reduce((n, word) => n + Number(p.toLowerCase().includes(word)), 0);
+  if (articleBudget) {
+    // Keep the lead and rank the remaining paragraphs, then restore reading order.
+    const ranked = paragraphs.map((p,i)=>({p,i,score:preferLead ? 0 : score(p)}));
+    if (ranked[0]?.p.length<=articleBudget/3) ranked[0].score=Infinity;
+    ranked.sort((a,b)=>b.score-a.score);
+    const chosen = new Map();
+    let remaining = articleBudget;
+    for (const {p,i} of ranked) {
+      if (p.length+2>remaining && chosen.size) continue;
+      chosen.set(i,p.slice(0,remaining));
+      remaining-=p.length+2;
+      if (remaining<45) break;
+    }
+    return [...chosen].sort(([a],[b])=>a-b).map(([i,p],j,rows)=>
+      j && rows[j-1][0]+1!==i ? "[…] "+p : p).join("\n\n").slice(0,articleBudget);
+  }
   return paragraphs.sort((a, b) => score(b) - score(a)).slice(0, 2).join("\n").slice(0, 850);
 }
 
@@ -507,6 +527,32 @@ async function readerEvidence({url, passages}, personalCatalog=personal.list, cu
   }), []);
 }
 
+async function articleEvidence({library,path,budget},question) {
+  const invalid = () => new Error("Select an individual article in Library.");
+  if (typeof library!=="string" || typeof path!=="string" || path.length>4096 ||
+      !path.startsWith("/content/"+library+"/") || /[\\?#\x00-\x1f]/.test(path) ||
+      new URL(path,origin).pathname!==path) throw invalid();
+  const book=(await listLibraries()).find(b=>b.id===library && b.searchable);
+  if (!book || /^maps_/i.test(library)) throw invalid();
+  let name;
+  try { name=decodeURIComponent(path.slice(("/content/"+library+"/").length)); } catch { throw invalid(); }
+  if (!name || /[\\\x00-\x1f]|(?:^|\/)\.{1,2}(?:\/|$)|^(?:Category|File|Template|Help|Wikipedia|Portal|Special):/i.test(name) ||
+      /^(?:index\.html?|Main_Page|questions|tags|users)\/?$/i.test(name) ||
+      (book.isQA && !/^questions\/\d+\//.test(name))) throw invalid();
+  if (!Number.isInteger(budget) || budget<400) throw new Error("Shorten your question or load a model with more context.");
+  const html=await readLocal(path,8_000_000,undefined,true);
+  const title=text(html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1] || "").slice(0,300);
+  if (!title || /^(?:Category:|Index of |Questions tagged |Highest Voted .* Questions)/i.test(title)) throw invalid();
+  const topic=chatTopic(question);
+  const overview=/\b(?:summari[sz]e|summary|overview|main points)\b/i.test(question);
+  const excerpt=passage(html,topic.terms,book.isQA,overview,topic.phrase,Math.min(8000,budget));
+  if (!excerpt) throw new Error("No readable article text found. Open the original or choose another result.");
+  const {referenceStatus}=guideInfo(html,path);
+  const source={provider:"kiwix",library,articlePath:path,url:origin+path,title:title+" — "+book.title,
+    snapshot:book.issued,referenceStatus};
+  return formatPassages([{source,excerpt}],[]);
+}
+
 async function libraryChat(messages, libraryIds, getMessageText, automatic = false, options = {}) {
   const lastContent = messages.at(-1)?.content;
   if (automatic && (getMessageText(lastContent).includes("[Attached File:") ||
@@ -514,7 +560,8 @@ async function libraryChat(messages, libraryIds, getMessageText, automatic = fal
     return { messages, webSources: [], autoSources: { outcome: "skipped", count: 0 } };
   }
   const question = libraryQuestion(messages, getMessageText);
-  const result = options.reader ? await readerEvidence(options.reader) :
+  const article = options.reader?.kind==="article";
+  const result = article ? await articleEvidence(options.reader,question) : options.reader ? await readerEvidence(options.reader) :
     automatic ? await automaticSearch(question) : await searchLibrary(question, libraryIds, options);
   const selection = automatic ? { autoSources: { outcome: result.outcome, count: result.count } } : {};
   if (automatic && !result.sources) {
@@ -541,7 +588,10 @@ async function libraryChat(messages, libraryIds, getMessageText, automatic = fal
   const last = prompt.at(-1);
   const documents = sources.every(s => s.provider === "soma");
   let reminder = "";
-  if (options.reader) {
+  if (article) {
+    reminder = "Only this offline article is in scope. Use earlier turns only to interpret the question. " +
+      "Cite [1]. If the excerpts do not answer the question, say so. Do not infer missing images or tables.\n";
+  } else if (options.reader) {
     reminder = "These excerpts are from one PDF. Use previous turns only to understand the question. " +
       "Cite passage numbers, not page numbers. Do not infer unseen pages or images.\n";
   } else if (documents) {

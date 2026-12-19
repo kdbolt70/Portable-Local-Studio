@@ -45,6 +45,19 @@
 .discovery .subject-links button { justify-content: space-between; text-align: left; min-height: 48px; }
 .subject-links svg { color: var(--accent); flex-shrink: 0; }
 .result-actions { margin: 0 12px 10px 42px; }
+.ask-trigger { display: inline-flex; align-items: center; gap: 4px; }
+.ask-scopes {
+  position: fixed; inset: auto; margin: 0; padding: 5px; width: min(304px,calc(100vw - 16px));
+  box-sizing: border-box; overflow: auto; border: 1px solid var(--border-color); border-radius: 14px;
+  background: var(--md-sys-color-surface); color: var(--md-sys-color-on-surface);
+  box-shadow: 0 6px 24px #0002;
+}
+.discovery .result-actions .ask-scopes button {
+  display: block; text-align: left; width: 100%; color: inherit; font-size: .89rem;
+  padding: 10px 12px; line-height: 1.4; overflow-wrap: anywhere;
+}
+.discovery .result-actions .ask-scopes button:is(:hover,:focus-visible) { background: var(--selected); }
+.ask-scopes small { display: block; margin-top: 2px; font-size: .8rem; font-weight: 400; color: var(--md-sys-color-on-surface-variant); }
 .discovery .library-result .find-original { margin-inline: 12px; width: auto; }
 .discovery .result-actions :is(button,a), .launcher .reading-clear, .discovery .library-message button {
   color: var(--accent); background: transparent; border: 0; padding: 5px 8px;

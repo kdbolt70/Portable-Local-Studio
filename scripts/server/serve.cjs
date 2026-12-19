@@ -6626,7 +6626,7 @@ async function augmentChat(messages, body) {
   const automatic = body.autoSources === true;
   if (automatic && body.libraryIds?.length) throw new Error("Choose automatic or manual sources.");
   if (body.reader !== undefined && (automatic || body.libraryIds?.length || !body.reader)) {
-    throw new Error("Choose only the open PDF.");
+    throw new Error("Choose only the selected document or article.");
   }
   if (automatic || body.libraryIds?.length || body.reader) {
     // Enforce local-only retrieval for API clients too. Never retry a library failure on the web.

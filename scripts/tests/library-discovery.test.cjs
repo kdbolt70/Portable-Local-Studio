@@ -3,6 +3,47 @@ const assert = require("node:assert/strict");
 const helpers = import("../../app/frontend/src/services/library.js");
 const discovery = import("../../app/frontend/src/services/discovery.js");
 
+test("Ask Pepper resolves article and website scopes without a provider on the catalog entry",async()=>{
+  const {askScopes,librarySource}=await helpers;
+  const {bookmark,restoreSaved}=await discovery;
+  const site={id:"wiki",title:"Wikipedia",searchable:true};
+  const articlePath="/content/wiki/Tahoe";
+  const source=librarySource(site,null,{title:"Tahoe",url:"http://127.0.0.1:15421"+articlePath,articlePath});
+  for (const row of [source,...restoreSaved([bookmark(source)],[site])]) {
+    assert.deepEqual(askScopes(row,site).map(s=>[s.kind,s.label]),
+      [["article","This article"],["website","All of Wikipedia"]]);
+  }
+  assert.deepEqual(askScopes(librarySource(site),site).map(s=>s.kind),["website"]);
+  assert.deepEqual(askScopes(source,{...site,searchable:false}),[]);
+});
+
+test("PDF collection scope requires another AI-enabled document",async()=>{
+  const {askScopes,librarySource}=await helpers;
+  const manual={url:"/manual",role:"documents",title:"Manual"};
+  const poster={url:"/poster",role:"resources",title:"Poster"};
+  const group={provider:"soma",title:"Repair",searchable:true,files:[manual,poster]};
+  const scopes=file=>askScopes(librarySource(group,file),group).map(s=>s.kind);
+  assert.deepEqual(scopes(poster),[]);
+  assert.deepEqual(scopes(manual),["pdf"]);
+  group.files.push({...manual,url:"/supplement"});
+  assert.deepEqual(scopes(manual),["pdf","collection"]);
+});
+
+test("personal options honor AI permission for both the result and its siblings",async()=>{
+  const {askScopes,librarySource}=await helpers;
+  const pdf={url:"/a",policy:"ai",status:"ai",ext:"pdf",groups:[]};
+  const other={...pdf,url:"/b",ext:"txt",policy:"search",status:"ready"};
+  const group={provider:"personal",type:"personal",title:"My documents",searchable:true,files:[pdf,other]};
+  const scopes=file=>askScopes(librarySource(group,file),group).map(s=>s.label);
+  assert.deepEqual(scopes(pdf),["This document"]);
+  assert.deepEqual(scopes(other),[]);
+  other.status="ai";
+  assert.deepEqual(scopes(other),[]);
+  other.policy="ai";
+  assert.deepEqual(scopes(pdf),["This document","My documents"]);
+  assert.deepEqual(scopes(other),["My documents"]);
+});
+
 test("subjects overlap without duplicating files and filters match a single record", async ()=>{
   const {optionsFor,matchesFilters} = await discovery;
   const guide = {title:"Generator repair",publisher:"Agency",editionOrMetadata:"2021 edition"};

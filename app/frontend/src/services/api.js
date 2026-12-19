@@ -649,7 +649,7 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
 
     if (token || reasoningToken) {
       if (options.reader && !webSources.length) {
-        throw new Error("PDF chat is unavailable. Restart the local server and try again.");
+        throw new Error("Source chat is unavailable. Restart the local server and try again.");
       }
       content += token;
       reasoningContent += reasoningToken;

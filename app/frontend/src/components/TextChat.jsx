@@ -284,7 +284,8 @@ function TextChat({
     setSourceMode("manual");
     setLibraryIds([library]);
     setHybridSearch(false);
-    setInput(`Using “${scope}”, what does “${title}” say about `);
+    setInput(libraryQuestion.website || libraryQuestion.entireCollection ? `Search “${scope}” for information about ` :
+      `Using “${scope}”, what does “${title}” say about `);
     // The composer is already mounted unless Home was in library search mode.
     if (textareaRef.current) {
       textareaRef.current.focus();
@@ -1200,7 +1201,7 @@ function TextChat({
   const error = mismatch ? "Choose the active model or reload your selection." : inventoryError || startError;
   function manageModels(panel) {
     if (!panel) return setActiveTab?.("models");
-    if (window.confirm("Close this PDF and discard its temporary chat to manage models?")) {
+    if (window.confirm("Close this view and discard its temporary chat to manage models?")) {
       leaveReader(()=>setActiveTab("models"));
     }
   }
@@ -1225,19 +1226,25 @@ function TextChat({
         request.unshift({role:"user",content:prior},{role:"assistant",content:answer});
         budget-=prior.length+answer.length+100;
       }
-      const {passages,note}=selectPages(pages,budget);
+      const article=source.type==="article";
+      const {passages,note}=article ? {passages:[],note:"Selected article text only. Images and tables excluded."} : selectPages(pages,budget);
+      const reader=article ? {kind:"article",library:source.library,path:source.articlePath,budget} : {url:source.url,passages};
       const model=ready.settings.model;
       const response=await streamChatWithLlm(request,{
         historySession,expectedModel:model,temperature:0.2,maxTokens,signal,
-        reader:{url:source.url,passages},useWeb:false,autoSources:false
+        reader,useWeb:false,autoSources:false
       },(_,text,_reason,reasoning)=>update(processMessageContent(text,reasoning).content));
       signal.throwIfAborted();
       const sources=response.webSources;
-      if (sources.length!==passages.length || sources.some((s,i)=>s.page!==passages[i].page || s.url!==source.url+"#page="+s.page))
+      if (article) {
+        if (sources.length!==1 || sources[0].url!==source.url || !response.libraryContext)
+          throw Error("Unable to verify the selected article. Refresh Library and retry.");
+        passages.push({text:response.libraryContext});
+      } else if (sources.length!==passages.length || sources.some((s,i)=>s.page!==passages[i].page || s.url!==source.url+"#page="+s.page))
         throw Error("Unable to verify the PDF sources. Restart the local server and retry.");
       const answer=processMessageContent(response.content,response.reasoningContent).content;
       if (!answer.trim()) throw Error("No answer returned. Try a shorter question.");
-      return {question,answer,sources,model,note,passages,incomplete:response.finishReason==="length"};
+      return {question,answer,sources,model,note,passages,article,incomplete:response.finishReason==="length"};
     } finally {
       signal.removeEventListener("abort",cancel);
       submitting.current=false;
