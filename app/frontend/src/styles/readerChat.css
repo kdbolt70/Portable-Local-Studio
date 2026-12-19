@@ -1,0 +1,36 @@
+.reader-chat:not([hidden]) {
+  display: flex; flex-direction: column; position: relative; flex: none; max-width: 52%;
+  padding: 10px 16px 16px; gap: 8px; font-size: .91rem; line-height: 1.5;
+  border-left: 1px solid var(--border-color); background: var(--md-sys-color-surface);
+  overflow: auto; animation: reader-slide .18s ease-out;
+}
+@keyframes reader-slide { from { transform: translateX(24px); opacity: .4; } }
+@media (prefers-reduced-motion: reduce) { .reader-chat:not([hidden]) { animation: none; } }
+.reader-grip { position: absolute; left: 0; top: 0; width: 7px; height: 100%; cursor: ew-resize; touch-action: none; }
+.reader-grip:hover { background: var(--selected); }
+.reader-line { display: flex; align-items: center; gap: 4px; }
+.reader-line > :first-child { margin-right: auto; min-width: 0; }
+.reader-chat > :is(.reader-composer,select) {
+  border: 1px solid var(--border-color); border-radius: 12px; padding: 7px 10px;
+  background: var(--md-sys-color-background); color: inherit; font: inherit;
+}
+.reader-chat textarea {
+  display: block; resize: vertical; width: 100%; max-height: 25vh; padding: 4px;
+  color: inherit; background: transparent; border: none; font: inherit;
+}
+.reader-composer:focus-within { border-color: var(--accent); }
+.reader-chat .reader-composer textarea:focus-visible { outline: none; }
+.reader-chat .reader-composer .reader-line > button { border-radius: 50%; background: var(--action); color: var(--md-sys-color-background); }
+.reader-chat .chat-resume { margin: 0; flex-wrap: wrap; white-space: normal; overflow-wrap: anywhere; }
+.reader-chat small { display: block; color: var(--md-sys-color-on-surface-variant); font-size: .81rem; }
+.reader-thread { min-height: 64px; flex: 1; overflow: auto; overflow-wrap: anywhere; padding: 6px 4px; }
+.reader-thread article { margin-top: 16px; }
+.reader-thread p { white-space: pre-wrap; margin: 8px 0; }
+.reader-question { background: var(--selected); padding: 8px 12px; border-radius: 12px; }
+.reader-chat summary { cursor: pointer; font-size: .84rem; color: var(--accent); padding-block: 4px; }
+.reader-thread details { font-size: .84rem; }
+.reader-thread button.page-link { color: var(--accent); background: var(--selected); min-height: 0; font-size: .8rem; padding: 2px 6px; }
+@media (max-width: 760px) {
+  .reader-chat:not([hidden]) { position: absolute; inset: 0; z-index: 6; min-width: 100%; border: 0; }
+  .reader-grip { display: none; }
+}

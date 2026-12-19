@@ -50,6 +50,7 @@ export function usePdfNavigation(pdf, term, surface, go) {
   useEffect(()=>{
     if (!pdf) return;
     function key(event) {
+      if (event.target.closest?.(".reader-chat")) return;
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase()==="f") {
         event.preventDefault();
         focusFind();
@@ -86,7 +87,7 @@ export function usePdfNavigation(pdf, term, surface, go) {
     return ()=>{clearTimeout(timer);controller.abort();};
   },[pdf,finding,query,matchCase,whole]);
 
-  return {panel,setPanel,finding,closeFind,focusFind,input,query,setQuery,matchCase,setCase,whole,setWhole,
+  return {cache:cache.current,panel,setPanel,finding,closeFind,focusFind,input,query,setQuery,matchCase,setCase,whole,setWhole,
     results,active,pending,select,move,outline};
 }
 

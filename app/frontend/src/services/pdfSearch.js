@@ -19,23 +19,24 @@ export function findPattern(query, matchCase, whole) {
   return new RegExp(whole ? "(?<!"+part+")"+literal+"(?!"+part+")" : literal, matchCase ? "gu" : "giu");
 }
 
+export async function readPageText(pdf,number,cache,signal) {
+  if (!cache.has(number)) {
+    const page = await pdf.getPage(number);
+    signal.throwIfAborted();
+    const content = await page.getTextContent();
+    signal.throwIfAborted();
+    cache.set(number,pageText(content.items));
+  }
+  return cache.get(number);
+}
+
 export async function scanPages(pdf, pattern, cache, signal, publish) {
   const hits = [], pages = new Map();
   let unreadable = 0, empty = 0, last = 0;
   for (let number=1;number<=pdf.numPages && !signal.aborted;number++) {
-    let page = cache.get(number);
-    if (!page) {
-      try {
-        const pdfPage = await pdf.getPage(number);
-        if (signal.aborted) return;
-        const content = await pdfPage.getTextContent();
-        if (signal.aborted) return;
-        page = pageText(content.items);
-        cache.set(number,page);
-      } catch {
-        unreadable++;
-      }
-    }
+    let page;
+    try { page = await readPageText(pdf,number,cache,signal); }
+    catch { unreadable++; }
     if (page) {
       if (!page.text.trim()) empty++;
       const matches = [];

@@ -509,6 +509,7 @@ export async function chatWithLlm(messages, options = {}) {
       seed: options.seed,
       stop: options.stop,
       libraryIds: options.libraryIds,
+      reader: options.reader,
       autoSources: options.autoSources,
       hybridSearch: options.hybridSearch === true || undefined,
       useWeb: options.useWeb === true,
@@ -549,6 +550,7 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
       seed: options.seed,
       stop: options.stop,
       libraryIds: options.libraryIds,
+      reader: options.reader,
       autoSources: options.autoSources,
       hybridSearch: options.hybridSearch === true || undefined,
       useWeb: options.useWeb === true,
@@ -646,6 +648,9 @@ export async function streamChatWithLlm(messages, options = {}, onToken = () => 
     if (choice?.finish_reason) finishReason = choice.finish_reason;
 
     if (token || reasoningToken) {
+      if (options.reader && !webSources.length) {
+        throw new Error("PDF chat is unavailable. Restart the local server and try again.");
+      }
       content += token;
       reasoningContent += reasoningToken;
       onToken(token, content, reasoningToken, reasoningContent);

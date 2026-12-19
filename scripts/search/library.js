@@ -1,7 +1,7 @@
 const { decodeHtml } = require("./content");
 const { personal } = require("./personal.cjs");
 const auto = require("./automatic.cjs");
-const { collectionSummary, listCollections, searchCollections, lookupDocuments, collectionHealth } = require("./collections");
+const { collectionSummary, listCollections, searchCollections, lookupDocuments, collectionHealth, readerSource } = require("./collections");
 
 // Kiwix is a separate, local-only source. Never pass its links to the web fetcher.
 const origin = "http://127.0.0.1:15421";
@@ -481,6 +481,32 @@ async function automaticSearch(question) {
   return { count, outcome: "matched", ...formatPassages(passages, warnings) };
 }
 
+// PDF.js extracts page text in the reader. Only the local catalog can grant
+// access and supply the title, historical status and citation destination.
+async function readerEvidence({url, passages}, personalCatalog=personal.list, curated=readerSource) {
+  if (typeof url !== "string" || !Array.isArray(passages) || !passages.length || passages.length > 8)
+    throw new Error("Invalid PDF request.");
+  const mine = url.startsWith("/api/library/personal/file/");
+  if (!mine && !url.startsWith("/api/library/pdf/")) throw new Error("Invalid PDF location.");
+  let file;
+  if (mine) {
+    const book=(await personalCatalog()).libraries[0];
+    const doc=book?.files.find(f=>f.url===url);
+    if (!doc || doc.status!=="ai" || doc.policy!=="ai" || doc.ext!=="pdf")
+      throw new Error("This PDF is unavailable for AI. Check its access in Library.");
+    file={provider:"personal",library:book.id,title:doc.title};
+  } else file=await curated(url);
+  let length = 0;
+  return formatPassages(passages.map(({page, text}) => {
+    if (!Number.isSafeInteger(page) || page < 1 || (file.pages && page > file.pages) ||
+        typeof text !== "string" || !text.trim() || (length += text.length) > 18000)
+      throw new Error("Invalid PDF passage.");
+    const title = file.title + " · p. " + page;
+    return {heading:title, excerpt:text, source:{provider:file.provider, library:file.library, title,
+      page, url:url + "#page=" + page, referenceStatus:file.referenceStatus}};
+  }), []);
+}
+
 async function libraryChat(messages, libraryIds, getMessageText, automatic = false, options = {}) {
   const lastContent = messages.at(-1)?.content;
   if (automatic && (getMessageText(lastContent).includes("[Attached File:") ||
@@ -488,7 +514,8 @@ async function libraryChat(messages, libraryIds, getMessageText, automatic = fal
     return { messages, webSources: [], autoSources: { outcome: "skipped", count: 0 } };
   }
   const question = libraryQuestion(messages, getMessageText);
-  const result = automatic ? await automaticSearch(question) : await searchLibrary(question, libraryIds, options);
+  const result = options.reader ? await readerEvidence(options.reader) :
+    automatic ? await automaticSearch(question) : await searchLibrary(question, libraryIds, options);
   const selection = automatic ? { autoSources: { outcome: result.outcome, count: result.count } } : {};
   if (automatic && !result.sources) {
     return { messages, webSources: [], ...selection, insufficientEvidence: result.refuse };
@@ -514,7 +541,10 @@ async function libraryChat(messages, libraryIds, getMessageText, automatic = fal
   const last = prompt.at(-1);
   const documents = sources.every(s => s.provider === "soma");
   let reminder = "";
-  if (documents) {
+  if (options.reader) {
+    reminder = "These excerpts are from one PDF. Use previous turns only to understand the question. " +
+      "Cite passage numbers, not page numbers. Do not infer unseen pages or images.\n";
+  } else if (documents) {
     reminder = "Answer with the shortest complete excerpt(s) that answer the question. Keep all applicable locations and conditions. " +
       "Use separate lines with a citation for each source. If the requested information is absent, reply only that the sources do not say.\n";
   } else if (chatTopic(question).overview) {
@@ -599,4 +629,4 @@ function libraryHealth() {
   return checking;
 }
 
-module.exports = { homeLibrary, libraryChat, listLibraries, libraryCatalog, searchLibrary, lookupSources, libraryQuestion, libraryHealth };
+module.exports = { homeLibrary, libraryChat, readerEvidence, listLibraries, libraryCatalog, searchLibrary, lookupSources, libraryQuestion, libraryHealth };

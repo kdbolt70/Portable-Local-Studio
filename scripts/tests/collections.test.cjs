@@ -99,6 +99,21 @@ test("selected projects and websites share one citation sequence and only approv
   await assert.rejects(searchLibrary("Water", ["soma:guide"]), /changed/);
 });
 
+test("reader chat verifies the open PDF on every question and never queries other files",async t=>{
+  const m=await fixture(t);
+  const url="/api/library/pdf/guide/"+hash("original")+".pdf";
+  const reader={url,passages:[{page:8,text:"Open PDF text"}]};
+  const messages=[{role:"user",content:"Where is the water?"}];
+  const ask=()=>libraryChat(messages,[],String,false,{reader});
+  const response=await ask();
+  assert.equal(response.webSources[0].url,url+"#page=8");
+  assert.match(response.messages.at(-1).content,/Open PDF text/);
+  assert.equal(messages[0].content,"Where is the water?");
+  assert.deepEqual(m.calls,[]);
+  await fs.writeFile(m.pdf,"modified");
+  await assert.rejects(ask(),/changed/);
+});
+
 test("manual chat uses vector search unless hybrid is explicitly enabled for this request", async t => {
   const m = await fixture(t);
   const ask = options => libraryChat([{role:"user",content:"Water"}],["soma:guide"],v=>v,false,options);

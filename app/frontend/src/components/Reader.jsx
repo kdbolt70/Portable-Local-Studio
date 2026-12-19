@@ -4,6 +4,8 @@ import { ArrowLeft, ChevronLeft, ChevronRight, ExternalLink, Maximize, Minimize,
   Minus, Plus, RotateCw, Scan, MoveHorizontal, Download } from "lucide-react";
 import worker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { referenceLabel } from "../services/library";
+import { canAskPdf } from "../services/readerChat";
+import ReaderChat from "./ReaderChat";
 import { readerFormat, pageLayout, atOffset, rasterScale } from "../services/reader";
 import "../styles/reader.css";
 import { usePdfNavigation, PdfTools, PdfPanel } from "./PdfNavigation";
@@ -80,7 +82,7 @@ function Tool({ label, icon:Icon, ...props }) {
   return <button type="button" title={label} aria-label={label} {...props}><Icon size={18}/></button>;
 }
 
-function Viewport({ doc, title, term, fullscreen, toggleFullscreen }) {
+function Viewport({ doc, title, term, fullscreen, toggleFullscreen, source, chat, asking, hide }) {
   const surface = useRef(null);
   const pan = useRef(null);
   const previous = useRef(null);
@@ -138,7 +140,7 @@ function Viewport({ doc, title, term, fullscreen, toggleFullscreen }) {
     setZoom(Math.min(6,Math.max(.1,current.scale*factor)));
   }
   function keyboard(e) {
-    if (!current || e.target.tagName==="INPUT" || e.target.closest(".pdf-panel") || e.metaKey || e.altKey || e.ctrlKey) return;
+    if (!current || e.target.tagName==="INPUT" || e.target.closest(".pdf-panel,.reader-chat") || e.metaKey || e.altKey || e.ctrlKey) return;
     const actions = {
       "+":()=>adjust(1.25), "=":()=>adjust(1.25), "-":()=>adjust(.8),
       PageDown:()=>go(current.number+1), PageUp:()=>go(current.number-1),
@@ -180,6 +182,8 @@ function Viewport({ doc, title, term, fullscreen, toggleFullscreen }) {
         </div>)}
       </div>}
     </div>
+    {doc.pdf && chat && <ReaderChat source={source} chat={chat} pdf={doc.pdf} cache={nav.cache}
+      current={current?.number} go={go} visible={asking} hide={hide}/>}
     </div>
     {current && <div className="reader-bar" role="group" aria-label="Reader controls">
       {doc.pdf && <div>
@@ -209,7 +213,14 @@ function Viewport({ doc, title, term, fullscreen, toggleFullscreen }) {
   </div>;
 }
 
-export default function Reader({source, close}) {
+export default function Reader({source, close, chat}) {
+  const eligible=canAskPdf(source);
+  const [asking,setAsking]=useState(eligible && !!source.ask);
+  const trigger=useRef(null);
+  function hide() {
+    setAsking(false);
+    trigger.current?.focus();
+  }
   const dialog = useRef(null);
   const frame = useRef(null);
   const [doc,setDoc] = useState(null);
@@ -269,12 +280,18 @@ export default function Reader({source, close}) {
   },[source.url,format,attempt]);
   const warning = referenceLabel(source);
   return createPortal(<dialog ref={dialog} className="pepper-reader" aria-label={source.title}
-    onCancel={event=>{event.preventDefault();close();}}>
+    onCancel={event=>{
+      if (event.target!==dialog.current) return;
+      event.preventDefault();
+      if (asking) hide(); else close();
+    }}>
     <div ref={frame} className="reader-frame">
       <header>
         <button onClick={close} aria-label="Back to previous view"><ArrowLeft size={18}/> Back</button>
         <div><strong title={source.title}>{source.title}</strong>
           <small title={source.detail}>{source.detail}</small></div>
+        {eligible && <button ref={trigger} aria-pressed={asking} disabled={!doc}
+          onClick={()=>setAsking(!asking)}>Ask Pepper</button>}
         <a href={source.location || source.url} target="_blank" rel="noreferrer"
           aria-label={image ? "Download original" : "Open original"}>
           {image ? <Download size={16}/> : <ExternalLink size={16}/>}
@@ -282,7 +299,8 @@ export default function Reader({source, close}) {
       </header>
       {warning && <div className="reader-notice">{warning} · Check the source date before relying on this guide.</div>}
       {fullscreenError && <div className="reader-notice" role="alert">Fullscreen is unavailable in this window.</div>}
-      {doc ? <Viewport doc={doc} title={source.title} term={source.matchedText} fullscreen={fullscreen} toggleFullscreen={async()=>{
+      {doc ? <Viewport doc={doc} title={source.title} term={source.matchedText} source={source}
+        chat={eligible ? chat : null} asking={asking} hide={hide} fullscreen={fullscreen} toggleFullscreen={async()=>{
         try {
           setFullscreenError(false);
           if (fullscreen) await document.exitFullscreen();

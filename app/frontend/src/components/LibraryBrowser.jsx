@@ -56,7 +56,8 @@ function Result({ manage, source, pattern, view, patch, open, saved, toggle, ask
       <button aria-pressed={saved} onClick={()=>toggle(source)}>{saved ? "Saved" : "Save"}</button>
       {["pdf","article"].includes(source.type) &&
         <button aria-expanded={find!==null} onClick={()=>setFind(find===null ? "" : null)}>Find in {source.type === "pdf" ? "PDF" : "article"}</button>}
-      {eligible && <button title={"Search all eligible content in "+group.title} onClick={()=>ask({
+      {eligible && source.type==="pdf" && <button onClick={()=>open({...source,ask:true,matchedText:""},true)}>Ask Pepper</button>}
+      {eligible && source.type!=="pdf" && <button title={"Search all eligible content in "+group.title} onClick={()=>ask({
         library:group.id, title:source.title, scope:group.title
       })}>Ask Pepper · {group.type === "personal" ? "My documents" : group.provider === "soma" || group.provider === "personal" ? "collection" : "website"}</button>}
       {source.document && <>

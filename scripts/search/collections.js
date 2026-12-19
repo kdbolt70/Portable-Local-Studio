@@ -166,12 +166,24 @@ async function listCollections(refresh = true) {
   return { libraries, warnings };
 }
 
-async function openPdf(url) {
+async function verifiedPdf(url) {
   const match = /^\/api\/library\/pdf\/([a-z0-9-]+)\/([a-f0-9]{64})\.pdf$/.exec(url);
   if (!match) throw new Error("Invalid PDF link.");
   const { entries: [collection] } = await collections([match[1]]);
   const file = [...collection.files.values()].find(f => f.url === url);
-  return verifiedFile(collection.root, file.path, file.sha256);
+  if (!file) throw new Error("Unknown PDF.");
+  const bytes = await verifiedFile(collection.root, file.path, file.sha256);
+  return {bytes,file,id:match[1]};
+}
+
+async function openPdf(url) {
+  return (await verifiedPdf(url)).bytes;
+}
+
+async function readerSource(url) {
+  const {file,id}=await verifiedPdf(url);
+  if (file.role!=="documents") throw new Error("View-only PDF.");
+  return {provider:"soma",library:"soma:"+id,title:file.title,pages:file.pages,...referenceInfo(file)};
 }
 
 // Bind each index result back to its reviewed manifest before exposing any text.
@@ -332,4 +344,4 @@ async function collectionHealth() {
     count: libraries.length, indexed: libraries.reduce((n,b) => n + (b.indexed || 0), 0), warnings };
 }
 
-module.exports = { collectionSummary, listCollections, searchCollections, lookupDocuments, openPdf, collectionHealth };
+module.exports = { collectionSummary, listCollections, searchCollections, lookupDocuments, openPdf, readerSource, collectionHealth };

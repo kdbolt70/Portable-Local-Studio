@@ -3,7 +3,7 @@ import { useState, useEffect, useRef, useCallback, useMemo, useSyncExternalStore
 import { browserPreferences, createChatStore, defaultPrompt } from "./services/chatHistory";
 import { brand } from "./branding";
 import LibraryBrowser from "./components/LibraryBrowser";
-import Reader from "./components/Reader";
+import { canAskPdf } from "./services/readerChat";
 import "./styles/launcher.css";
 import Sidebar from "./components/Sidebar";
 import TopStatusBar from "./components/TopStatusBar";
@@ -86,6 +86,17 @@ function App() {
   const [lookup, setLookup] = useState(null);
   const [recentSources, setRecentSources] = useState([]);
   const [reading, setReading] = useState(null);
+  const afterReader = useRef(null);
+  function leaveReader(action) {
+    afterReader.current = action;
+    closeReader();
+  }
+  useEffect(()=>{
+    if (reading || !afterReader.current) return;
+    const action = afterReader.current;
+    afterReader.current = null;
+    action();
+  },[reading]);
   useEffect(() => {
     if (!reading) return;
     const back = event => {
@@ -127,7 +138,7 @@ function App() {
     }
     if (!readingHistory) return;
     const { url, title, detail, provider, referenceStatus, type } = source;
-    const item = { url, title, detail, provider, referenceStatus, type, timestamp: Date.now() };
+    const item = { url, title, detail, provider, referenceStatus, type, aiAllowed:canAskPdf(source), timestamp: Date.now() };
     setRecentSources(prev => [item, ...prev.filter(row => row.url !== item.url)].slice(0, 5));
   };
   useEffect(() => { document.title = brand.title; }, []);
@@ -864,7 +875,6 @@ function App() {
           />
         </div>
 
-        {reading && <Reader source={reading.source} close={closeReader}/>}
         <LibraryBrowser visible={activeTab === "library"} lookup={lookup} onOpen={rememberSource}
           onRename={doc=>setRecentSources(rows=>rows.map(row=>row.url===doc.url ? {...row,title:doc.title} : row))}
           historyControls={historyControls} ask={question => {
@@ -873,6 +883,7 @@ function App() {
           }} />
         <div style={{ display: activeTab === "chat" || activeTab === "home" ? "flex" : "none", flex: 1, flexDirection: "column", overflow: "hidden" }}>
           <TextChat
+            reading={reading} closeReader={closeReader} leaveReader={leaveReader}
             recommendationChoice={recommendationChoice}
             visible={activeTab === "chat" || activeTab === "home"}
             home={activeTab === "home"}

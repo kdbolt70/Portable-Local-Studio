@@ -6625,11 +6625,14 @@ async function augmentChat(messages, body) {
   }
   const automatic = body.autoSources === true;
   if (automatic && body.libraryIds?.length) throw new Error("Choose automatic or manual sources.");
-  if (automatic || body.libraryIds?.length) {
+  if (body.reader !== undefined && (automatic || body.libraryIds?.length || !body.reader)) {
+    throw new Error("Choose only the open PDF.");
+  }
+  if (automatic || body.libraryIds?.length || body.reader) {
     // Enforce local-only retrieval for API clients too. Never retry a library failure on the web.
     if (body.useWeb || body.use_web) throw new Error("Choose Library or Web for this message.");
     if (messages.at(-1)?.role !== "user") throw new Error("Library search requires a user question.");
-    return libraryChat(messages, body.libraryIds, getMessageText, automatic, { hybrid: body.hybridSearch === true });
+    return libraryChat(messages, body.libraryIds, getMessageText, automatic, { hybrid: body.hybridSearch === true, reader: body.reader });
   }
   if (body.useWeb !== true && body.use_web !== true) {
     return { messages, webSources: [], webContext: "" };
